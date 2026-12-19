@@ -118,8 +118,8 @@ static void blit_framebuffer(void) {
 }
 
 static void handle_menu(long menu_res) {
-    short menu_id = HiWord(menu_res);
-    short item = LoWord(menu_res);
+    short menu_id = (short)(((unsigned long)menu_res >> 16) & 0xFFFFu);
+    short item = (short)((unsigned long)menu_res & 0xFFFFu);
     if (menu_id == kMenuApple) {
         if (item == 1) {
             Str255 ver;
@@ -146,7 +146,7 @@ static void handle_key(const EventRecord *ev) {
     unsigned short kc = (unsigned short)((ev->message & keyCodeMask) >> 8);
     if (ev->modifiers & cmdKey) {
         long m = MenuKey((short)ch);
-        if (HiWord(m) != 0) { handle_menu(m); return; }
+        if (((unsigned long)m >> 16) != 0) { handle_menu(m); return; }
     }
     if (g_game.open_win == WIN_ENTER_NAME) {
         if (ch == 8 || kc == 0x33) ui_on_char('\b');
