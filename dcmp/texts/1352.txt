@@ -1,0 +1,5 @@
+Great! We've built a small but neat hotel :)
+--- RECORDSEPARATOR ---
+You'll need an elevator to let your guests and staff reach 
+--- RECORDSEPARATOR ---
+higher floors. Click build tool and choose an elevator

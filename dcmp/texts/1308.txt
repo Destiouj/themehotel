@@ -1,0 +1,5 @@
+Let's build a couple of rooms for guests now
+--- RECORDSEPARATOR ---
+Use build tool to create guest rooms
+--- RECORDSEPARATOR ---
+Use arrow keys or WASD to move around the screen

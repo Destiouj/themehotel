@@ -1,0 +1,3 @@
+One of your cafe doesn't have waiters.
+--- RECORDSEPARATOR ---
+Guests will not visit it!

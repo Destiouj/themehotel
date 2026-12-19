@@ -1,0 +1,7 @@
+Excellent! 
+--- RECORDSEPARATOR ---
+To make guests happy, your hotel should offer various services.
+--- RECORDSEPARATOR ---
+Let's start from building Cafe and Laundry. 
+--- RECORDSEPARATOR ---
+Create this rooms with a build tool

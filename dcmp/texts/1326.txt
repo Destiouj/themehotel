@@ -1,0 +1,5 @@
+Lets start building. First you'll need a reception, where 
+--- RECORDSEPARATOR ---
+your guests will check in and check out.
+--- RECORDSEPARATOR ---
+Click Build tool

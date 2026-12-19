@@ -1,0 +1,24 @@
+# Build outputs
+c_port/themehotel.exe
+c_port/*.o
+
+# User saves & local runtime files
+c_port/saves/
+*.log
+
+# Temporary test / screenshot artifacts
+c_port/verify_*
+c_port/ui_*.bmp
+c_port/ui_*.png
+c_port/selftest.log
+
+# Original SWF (kept local only)
+*.swf
+
+# Release staging
+release_pkg/
+*.zip
+
+# Python cache
+__pycache__/
+*.pyc

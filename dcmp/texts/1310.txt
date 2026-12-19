@@ -1,0 +1,3 @@
+Press Esc or click cursor tool
+--- RECORDSEPARATOR ---
+to finish building rooms
