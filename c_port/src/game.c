@@ -1065,7 +1065,8 @@ static int move_person_toward(Person *p, float tx, int tf, float speed, float dt
     if (fabsf(dx) <= speed * dt + 4.0f) {
         p->x = ex;
         p->elev_id = el->id;
-        p->after_elev_state = done_state;
+        /* Resume walking on arrival floor — NEVER jump directly to done_state (causes teleport!) */
+        p->after_elev_state = p->state;
         p->target_x = tx;
         p->target_floor = tf;
         p->state = PS_WAIT_ELEVATOR;

@@ -155,11 +155,20 @@ static void render_world(void) {
             gfx_draw_sprite_world(sid, anim_f, b->x, wy, g_game.cam_x, g_game.cam_y,
                                   g_game.zoom, 0, 1.0f, 1.0f, 1.0f, 1.0f);
 
-            // Exact 1:1 LaundryGraphic.as: 4 spinning washing machine drums (frozen when broken!)
-            if (b->type == BT_LAUNDRY) {
+            // Exact 1:1 LaundryGraphic.as:233: only spin drum k when a guest is actively using machine k!
+            if (b->type == BT_LAUNDRY && !b->broken) {
+                int busy[4] = { 0, 0, 0, 0 };
+                for (int pi = 0; pi < MAX_PEOPLE; pi++) {
+                    const Person *gp = &g_game.people[pi];
+                    if (gp->active && gp->state == PS_IN_SERVICE && gp->target_building == b->id) {
+                        int slot = (gp->id < 0 ? -gp->id : gp->id) % 4;
+                        busy[slot] = 1;
+                    }
+                }
                 for (int k = 0; k < 4; k++) {
+                    if (!busy[k]) continue;
                     enum SpriteId bsid = (k & 1) ? SPR_BARABAN_2 : SPR_BARABAN_1;
-                    int bf = b->broken ? 0 : (((int)(g_game.anim_clock * 14.0f) + b->id * 3 + k * 5) % 20);
+                    int bf = ((int)(g_game.anim_clock * 30.0f) + b->id * 3 + k * 5) % 20;
                     gfx_draw_sprite_world(bsid, bf, b->x + 88.0f + (float)k * 40.0f, wy - 35.0f,
                                           g_game.cam_x, g_game.cam_y, g_game.zoom, 0, 1, 1, 1, 1);
                 }
