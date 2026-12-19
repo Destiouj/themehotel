@@ -9,13 +9,17 @@ case "${1:-ppc}" in
         python3 tools/pack_os9_assets.py c_port/assets/themehotel.pak
         ;;
     host)
-        python3 tools/pack_os9_assets.py c_port/assets/themehotel.pak
+        if [ ! -f c_port/assets/themehotel.pak ]; then
+            python3 tools/pack_os9_assets.py c_port/assets/themehotel.pak
+        fi
         cmake -S . -B build/host -G Ninja
         cmake --build build/host
         ./build/host/themehotel_host_test c_port/assets/themehotel.pak
         ;;
     ppc)
-        python3 tools/pack_os9_assets.py c_port/assets/themehotel.pak
+        if [ ! -f c_port/assets/themehotel.pak ]; then
+            python3 tools/pack_os9_assets.py c_port/assets/themehotel.pak
+        fi
         . toolchain/find.sh
         tc=$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake
         cmake -S . -B build/ppc -G Ninja -DCMAKE_TOOLCHAIN_FILE="$tc"

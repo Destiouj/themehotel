@@ -31,26 +31,53 @@ jobs:
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "Release version: $ver"
 
+  pak:
+    name: Pack shared themehotel.pak
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python Pillow
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-pil
+      - name: Build themehotel.pak
+        run: ./build.sh pak
+      - uses: actions/upload-artifact@v4
+        with:
+          name: themehotel-pak
+          path: c_port/assets/themehotel.pak
+          if-no-files-found: error
+
   host:
     name: Host C99 software tests
+    needs: [pak]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: themehotel-pak
+          path: c_port/assets
       - name: Install build tools
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q cmake ninja-build python3-pil
-      - name: Pack assets, build, and run host C99 tests
+      - name: Build and run host C99 tests
         run: ./build.sh host
 
   windows:
-    name: Windows x64 build
-    needs: [meta]
+    name: Windows x64 build (single exe)
+    needs: [meta, pak]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: themehotel-pak
+          path: c_port/assets
       - name: Ensure MinGW-W64 GCC on PATH
         shell: pwsh
         run: |
@@ -62,29 +89,21 @@ jobs:
               "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
             }
           }
-      - name: Build themehotel.exe
+          gcc --version
+      - name: Build self-contained themehotel.exe
         shell: cmd
         run: c_port\build.bat
-      - name: Package Windows release zip
+      - name: Rename standalone EXE for release
         shell: pwsh
         run: |
           $ver = "${{ needs.meta.outputs.version }}"
-          New-Item -ItemType Directory -Path pkg\c_port, pkg\dcmp\sounds | Out-Null
-          Copy-Item README.md pkg\
-          Copy-Item c_port\themehotel.exe pkg\c_port\
-          Copy-Item c_port\assets\audio pkg\c_port\assets\audio -Recurse
-          Copy-Item c_port\assets\dirt pkg\c_port\assets\dirt -Recurse
-          Copy-Item c_port\assets\ui pkg\c_port\assets\ui -Recurse
-          Copy-Item dcmp\sprites pkg\dcmp\sprites -Recurse
-          Copy-Item dcmp\buttons pkg\dcmp\buttons -Recurse
-          Copy-Item dcmp\fonts pkg\dcmp\fonts -Recurse
-          Copy-Item dcmp\sounds\509_*.mp3, dcmp\sounds\510_*.mp3 pkg\dcmp\sounds\
-          Compress-Archive -Path pkg\* -DestinationPath "ThemeHotel-win-x64-v${ver}.zip" -CompressionLevel Optimal
+          Copy-Item c_port\themehotel.exe "ThemeHotel-win-x64-v${ver}.exe"
+          Get-Item "ThemeHotel-win-x64-v${ver}.exe" | Select-Object Name, Length
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: ThemeHotel-win-x64-${{ needs.meta.outputs.version }}
-          path: ThemeHotel-win-x64-v${{ needs.meta.outputs.version }}.zip
+          path: ThemeHotel-win-x64-v${{ needs.meta.outputs.version }}.exe
           if-no-files-found: error
 
   toolchain:
@@ -120,11 +139,15 @@ jobs:
 
   ppc:
     name: Mac OS 9 PPC build (single app)
-    needs: [meta, host, toolchain]
+    needs: [meta, pak, host, toolchain]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: themehotel-pak
+          path: c_port/assets
       - name: Restore Retro68 toolchain
         uses: actions/cache/restore@v4
         with:
@@ -173,10 +196,10 @@ jobs:
         run: |
           SHORT="${SHA:0:7}"
           TAG="v${VERSION}"
-          WIN="artifacts/ThemeHotel-win-x64-v${VERSION}.zip"
+          WIN="artifacts/ThemeHotel-win-x64-v${VERSION}.exe"
           APP="artifacts/ThemeHotel-${VERSION}.app.bin"
           HQX="artifacts/ThemeHotel-${VERSION}.hqx"
-          NOTES=$(printf "## Theme Hotel %s (%s)\n\n### Downloads\n- **Windows (x64):** \`ThemeHotel-win-x64-v%s.zip\` — extract and run \`c_port\\\\themehotel.exe\`\n- **Mac OS 9 (PowerPC, self-contained single app):** \`ThemeHotel-%s.app.bin\` (MacBinary) or \`ThemeHotel-%s.hqx\` (BinHex) — assets embedded, no sidecar files needed\n\n### Controls\n- Mac OS 9 1-button mouse: hold \`Option\` or \`Control\` and drag to pan the camera\n- No original \`.swf\` files are included.\n" "$VERSION" "$SHORT" "$VERSION" "$VERSION" "$VERSION")
+          NOTES=$(printf "## Theme Hotel %s (%s)\n\n### Downloads (all self-contained single files — no external folders needed!)\n- **Windows (x64):** \`ThemeHotel-win-x64-v%s.exe\` — run directly, all assets/SFX/music embedded\n- **Mac OS 9 (PowerPC):** \`ThemeHotel-%s.app.bin\` (MacBinary) or \`ThemeHotel-%s.hqx\` (BinHex) — all assets embedded\n\n### Controls\n- Mac OS 9 1-button mouse: hold \`Option\` or \`Control\` and drag to pan the camera\n- No original \`.swf\` files are included.\n" "$VERSION" "$SHORT" "$VERSION" "$VERSION" "$VERSION")
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$WIN" "$APP" "$HQX" --repo "$GITHUB_REPOSITORY" --clobber
           else

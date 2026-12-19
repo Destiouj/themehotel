@@ -124,7 +124,7 @@ const BuildingDef g_building_defs[BT_TYPE_COUNT] = {
     [BT_LAUNDRY] = {
         BT_LAUNDRY, CAT_SERVICE, "Laundry", "Laundry", "A room with automatic washing machines, where guests can launder their clothes",
         SPR_LAUNDRY, SPR_LAUNDRY, BTN_BW_LAUNDRY,
-        3, 180, 2000, 80, 0, 30, 0, 0, 0, 0, 0, 0, 0, 3, 90.0f
+        4, 240, 2000, 80, 0, 30, 0, 0, 0, 0, 0, 0, 0, 4, 125.0f
     },
     [BT_INTERNET] = {
         BT_INTERNET, CAT_SERVICE, "Internet", "Internet", "Cyber cafe, where guests can get access to the internet",
@@ -1191,6 +1191,31 @@ static void wander_on_floor(Person *p, float speed, float dt, enum SpriteId idle
     }
 }
 
+static void service_station_pos(const Building *svc, int person_id, float *out_x, int *out_flip) {
+    /* Exact 1:1 guestPositions / guestFlips from Application_Templates_xml.as */
+    static const float laundry_x[4]  = { 85.0f, 125.0f, 165.0f, 205.0f };
+    static const int   laundry_f[4]  = { 0, 0, 0, 0 };
+    static const float arcade_x[4]   = { 76.0f, 106.0f, 174.0f, 207.0f };
+    static const int   arcade_f[4]   = { 1, 0, 1, 0 };
+    static const float beauty_x[4]   = { 71.0f, 127.0f, 152.0f, 213.0f };
+    static const int   beauty_f[4]   = { 0, 1, 0, 1 };
+    static const float internet_x[4] = { 76.0f, 135.0f, 164.0f, 225.0f };
+    static const int   internet_f[4] = { 0, 1, 0, 1 };
+    int slot = (person_id < 0 ? -person_id : person_id) % 4;
+    if (svc->type == BT_LAUNDRY)  { *out_x = svc->x + laundry_x[slot];  *out_flip = laundry_f[slot];  return; }
+    if (svc->type == BT_ARCADE)   { *out_x = svc->x + arcade_x[slot];   *out_flip = arcade_f[slot];   return; }
+    if (svc->type == BT_BEAUTY)   { *out_x = svc->x + beauty_x[slot];   *out_flip = beauty_f[slot];   return; }
+    if (svc->type == BT_INTERNET) { *out_x = svc->x + internet_x[slot]; *out_flip = internet_f[slot]; return; }
+    float pad = 40.0f;
+    float usable = svc->w > pad * 2.0f ? svc->w - pad * 2.0f : svc->w * 0.5f;
+    int cap = g_building_defs[svc->type].capacity;
+    if (cap < 1) cap = 1;
+    int s = (person_id < 0 ? -person_id : person_id) % cap;
+    float frac = (cap > 1) ? ((float)s / (float)(cap - 1)) : 0.5f;
+    *out_x = svc->x + pad + usable * frac;
+    *out_flip = (s & 1);
+}
+
 static void update_guest(Person *p, float dt) {
     float walk_spd = 72.0f;
     switch (p->state) {
@@ -1369,16 +1394,36 @@ static void update_guest(Person *p, float dt) {
     }
     case PS_WALK_TO_SERVICE: {
         Building *svc = game_get_building_by_id(p->target_building);
-        if (!svc || svc->broken) { p->state = PS_WALK_TO_ROOM; return; }
-        float tx = svc->x + g_building_defs[svc->type].door_x + frand(-25, 25);
-        move_person_toward(p, tx, svc->floor, walk_spd, dt, PS_IN_SERVICE);
+        if (!svc || svc->broken) {
+            if (svc && svc->users_count > 0) svc->users_count--;
+            p->target_building = -1;
+            p->state = PS_WALK_TO_ROOM;
+            return;
+        }
+        float tx = 0.0f;
+        int flip = 0;
+        service_station_pos(svc, p->id, &tx, &flip);
+        if (move_person_toward(p, tx, svc->floor, walk_spd, dt, PS_IN_SERVICE)) {
+            p->facing_right = !flip;
+            p->timer = 0.0f;
+        }
         break;
     }
     case PS_IN_SERVICE: {
         Building *svc = game_get_building_by_id(p->target_building);
-        if (!svc || svc->broken) { p->state = PS_WALK_TO_ROOM; return; }
+        if (!svc || svc->broken) {
+            if (svc && svc->users_count > 0) svc->users_count--;
+            p->target_building = -1;
+            p->state = PS_WALK_TO_ROOM;
+            return;
+        }
         const BuildingDef *sd = &g_building_defs[svc->type];
-        // Pick matching original animation!
+        float tx = 0.0f;
+        int flip = 0;
+        service_station_pos(svc, p->id, &tx, &flip);
+        p->x = tx;
+        p->facing_right = !flip;
+        /* Pick matching guest animation — never SPR_ANIM_MANAGER (employee repair pose!) */
         switch (svc->type) {
         case BT_CAFE: case BT_ROOF_CAFE: case BT_RESTAURANT: p->anim = SPR_ANIM_EAT; break;
         case BT_GYM: p->anim = SPR_ANIM_GYM; break;
@@ -1386,7 +1431,7 @@ static void update_guest(Person *p, float dt) {
         case BT_DISCO: p->anim = (p->id & 1) ? SPR_ANIM_DANCE_A : SPR_ANIM_DANCE_B; break;
         case BT_POOL: p->anim = SPR_ANIM_POOL; break;
         case BT_CINEMA: p->anim = SPR_ANIM_CINEMA; break;
-        default: p->anim = SPR_ANIM_MANAGER; break;
+        default: p->anim = SPR_ANIM_IDLE; break;
         }
         p->timer += dt;
         if (p->timer >= 7.0f) {
