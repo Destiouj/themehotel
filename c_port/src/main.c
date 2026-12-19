@@ -24,8 +24,16 @@ static const char *g_sfx_files[5] = {
     "assets/audio/wrong.wav",
 };
 
+static char g_bgm_path[2][MAX_PATH + 32];
+
 void app_play_sfx(SfxId id) {
-    if (!g_sound_on || id < 0 || id >= 5) return;
+    if (!g_sound_on || (int)id < 0 || (int)id >= 5) return;
+    const unsigned char *wdata = NULL;
+    unsigned int wsz = 0;
+    if (win_vfs_find(g_sfx_files[id], &wdata, &wsz) && wdata) {
+        PlaySoundA((LPCSTR)wdata, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+        return;
+    }
     PlaySoundA(g_sfx_files[id], NULL, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
 }
 
@@ -34,15 +42,44 @@ static void stop_music(void) {
     mciSendStringA("close th_music", NULL, 0, NULL);
 }
 
+static void cleanup_bgm_files(void) {
+    stop_music();
+    for (int i = 0; i < 2; i++) {
+        if (g_bgm_path[i][0]) {
+            DeleteFileA(g_bgm_path[i]);
+            g_bgm_path[i][0] = '\0';
+        }
+    }
+}
+
 static void start_music(int level_music) {
     stop_music();
     if (!g_music_on) return;
     const char *path = level_music
         ? "../dcmp/sounds/509_Hotel.Sounds.InGameMusic_Hotel.Sounds.InGameMusic.mp3"
         : "../dcmp/sounds/510_Hotel.Sounds.MenuMusic_Hotel.Sounds.MenuMusic.mp3";
-    char full[MAX_PATH];
-    if (!GetFullPathNameA(path, MAX_PATH, full, NULL)) return;
-    char cmd[MAX_PATH + 64];
+    int idx = level_music ? 1 : 0;
+    char full[MAX_PATH + 32];
+    const unsigned char *mdata = NULL;
+    unsigned int msz = 0;
+    if (win_vfs_find(path, &mdata, &msz) && mdata) {
+        if (!g_bgm_path[idx][0]) {
+            char tmp[MAX_PATH];
+            DWORD n = GetTempPathA(MAX_PATH, tmp);
+            if (n > 0 && n < MAX_PATH) {
+                snprintf(g_bgm_path[idx], sizeof(g_bgm_path[idx]), "%sth_bgm_%d_%lu.mp3",
+                         tmp, idx, (unsigned long)GetCurrentProcessId());
+                FILE *f = fopen(g_bgm_path[idx], "wb");
+                if (f) { fwrite(mdata, 1, msz, f); fclose(f); }
+                else g_bgm_path[idx][0] = '\0';
+            }
+        }
+        if (!g_bgm_path[idx][0]) return;
+        snprintf(full, sizeof(full), "%s", g_bgm_path[idx]);
+    } else if (!GetFullPathNameA(path, MAX_PATH, full, NULL)) {
+        return;
+    }
+    char cmd[MAX_PATH + 96];
     snprintf(cmd, sizeof(cmd), "open \"%s\" type mpegvideo alias th_music", full);
     if (mciSendStringA(cmd, NULL, 0, NULL) == 0) {
         mciSendStringA("setaudio th_music volume to 450", NULL, 0, NULL);
@@ -417,7 +454,7 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR cmd, int show) {
         gfx_end_frame();
     }
 
-    stop_music();
+    cleanup_bgm_files();
     gfx_shutdown();
     return 0;
 }

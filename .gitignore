@@ -22,6 +22,7 @@ toolchain/Retro68/
 toolchain/build/
 *.zip
 *.pak
+c_port/assets/win_assets.bin
 sw_*.bmp
 sw_*.png
 

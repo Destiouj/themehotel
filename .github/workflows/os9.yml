@@ -41,12 +41,16 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q python3-pil
-      - name: Build themehotel.pak
-        run: ./build.sh pak
+      - name: Build themehotel.pak and win_assets.bin
+        run: |
+          ./build.sh pak
+          python3 tools/pack_win_vfs.py c_port/assets/win_assets.bin
       - uses: actions/upload-artifact@v4
         with:
           name: themehotel-pak
-          path: c_port/assets/themehotel.pak
+          path: |
+            c_port/assets/themehotel.pak
+            c_port/assets/win_assets.bin
           if-no-files-found: error
 
   host:
@@ -199,7 +203,7 @@ jobs:
           WIN="artifacts/ThemeHotel-win-x64-v${VERSION}.exe"
           APP="artifacts/ThemeHotel-${VERSION}.app.bin"
           HQX="artifacts/ThemeHotel-${VERSION}.hqx"
-          NOTES=$(printf "## Theme Hotel %s (%s)\n\n### Downloads (all self-contained single files — no external folders needed!)\n- **Windows (x64):** \`ThemeHotel-win-x64-v%s.exe\` — run directly, all assets/SFX/music embedded\n- **Mac OS 9 (PowerPC):** \`ThemeHotel-%s.app.bin\` (MacBinary) or \`ThemeHotel-%s.hqx\` (BinHex) — all assets embedded\n\n### Controls\n- Mac OS 9 1-button mouse: hold \`Option\` or \`Control\` and drag to pan the camera\n- No original \`.swf\` files are included.\n" "$VERSION" "$SHORT" "$VERSION" "$VERSION" "$VERSION")
+          NOTES=$(printf "## Theme Hotel %s (%s)\n\n### Downloads (all self-contained single files — no external folders needed!)\n- **Windows (x64):** \`ThemeHotel-win-x64-v%s.exe\` — OpenGL + GDI+ + 2x TTF + 16-bit stereo WAV + MP3 music embedded lossless\n- **Mac OS 9 (PowerPC):** \`ThemeHotel-%s.app.bin\` (MacBinary) or \`ThemeHotel-%s.hqx\` (BinHex) — all assets embedded\n\n### Controls\n- Mac OS 9 1-button mouse: hold \`Option\` or \`Control\` and drag to pan the camera\n- No original \`.swf\` files are included.\n" "$VERSION" "$SHORT" "$VERSION" "$VERSION" "$VERSION")
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$WIN" "$APP" "$HQX" --repo "$GITHUB_REPOSITORY" --clobber
           else

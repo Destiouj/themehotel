@@ -1,3 +1,5 @@
+#include <windows.h>
+#include <objbase.h>
 #include "gfx.h"
 #include "../generated/char_rig.h"
 #include "../generated/room_dirt.h"
@@ -47,6 +49,7 @@ typedef struct {
 extern GpStatus WINAPI GdiplusStartup(ULONG_PTR *token, const GdiplusStartupInput_C *input, void *output);
 extern void     WINAPI GdiplusShutdown(ULONG_PTR token);
 extern GpStatus WINAPI GdipCreateBitmapFromFile(const WCHAR *filename, GpBitmap **bitmap);
+extern GpStatus WINAPI GdipCreateBitmapFromStream(IStream *stream, GpBitmap **bitmap);
 extern GpStatus WINAPI GdipBitmapLockBits(GpBitmap *bitmap, const GpRect *rect, UINT flags, INT format, BitmapData_C *locked);
 extern GpStatus WINAPI GdipBitmapUnlockBits(GpBitmap *bitmap, BitmapData_C *locked);
 extern GpStatus WINAPI GdipGetImageWidth(GpImage *image, UINT *width);
@@ -58,6 +61,76 @@ static HDC       g_hdc = NULL;
 static HGLRC     g_hglrc = NULL;
 static int       g_win_w = 1050, g_win_h = 750;
 static int       g_vp_x = 0, g_vp_y = 0, g_vp_w = 1050, g_vp_h = 750;
+
+/* Embedded lossless RCDATA virtual filesystem (win_assets.bin) */
+typedef struct VfsEntry {
+    char path[160];
+    unsigned int offset;
+    unsigned int size;
+} VfsEntry;
+static const unsigned char *g_vfs_base = NULL;
+static unsigned int g_vfs_size = 0;
+static VfsEntry *g_vfs_idx = NULL;
+static unsigned int g_vfs_count = 0;
+
+static void win_vfs_init(void) {
+    HRSRC hr = FindResourceA(NULL, MAKEINTRESOURCEA(101), RT_RCDATA);
+    if (!hr) return;
+    DWORD sz = SizeofResource(NULL, hr);
+    HGLOBAL hg = LoadResource(NULL, hr);
+    if (!hg || sz < 12) return;
+    const unsigned char *base = (const unsigned char *)LockResource(hg);
+    if (!base || memcmp(base, "THWV", 4) != 0) return;
+    unsigned int ver = 0, cnt = 0;
+    memcpy(&ver, base + 4, 4);
+    memcpy(&cnt, base + 8, 4);
+    if (ver != 1 || cnt == 0) return;
+    VfsEntry *idx = (VfsEntry *)calloc(cnt, sizeof(VfsEntry));
+    if (!idx) return;
+    unsigned int pos = 12;
+    for (unsigned int i = 0; i < cnt; i++) {
+        if (pos + 2 > sz) { free(idx); return; }
+        unsigned short plen = 0;
+        memcpy(&plen, base + pos, 2);
+        pos += 2;
+        if (pos + plen + 8 > sz || plen >= sizeof(idx[i].path)) { free(idx); return; }
+        memcpy(idx[i].path, base + pos, plen);
+        idx[i].path[plen] = '\0';
+        pos += plen;
+        memcpy(&idx[i].offset, base + pos, 4); pos += 4;
+        memcpy(&idx[i].size,   base + pos, 4); pos += 4;
+    }
+    g_vfs_base = base;
+    g_vfs_size = (unsigned int)sz;
+    g_vfs_idx = idx;
+    g_vfs_count = cnt;
+}
+
+int win_vfs_find(const char *path, const unsigned char **out_data, unsigned int *out_sz) {
+    if (!g_vfs_base || !g_vfs_idx || !path) return 0;
+    char norm[160];
+    size_t len = 0;
+    for (; path[len] && len < sizeof(norm) - 1; len++) {
+        norm[len] = (path[len] == '\\') ? '/' : path[len];
+    }
+    norm[len] = '\0';
+    unsigned int lo = 0, hi = g_vfs_count;
+    while (lo < hi) {
+        unsigned int mid = lo + ((hi - lo) >> 1);
+        int c = strcmp(g_vfs_idx[mid].path, norm);
+        if (c == 0) {
+            unsigned int off = g_vfs_idx[mid].offset;
+            unsigned int sz = g_vfs_idx[mid].size;
+            if (off > g_vfs_size || sz > g_vfs_size - off) return 0;
+            if (out_data) *out_data = g_vfs_base + off;
+            if (out_sz) *out_sz = sz;
+            return 1;
+        }
+        if (c < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    return 0;
+}
 
 // Texture caches
 #define MAX_SPRITE_FRAMES 64
@@ -124,12 +197,29 @@ static int load_png_to_gl(const char *path, Texture *out) {
     out->w = 0;
     out->h = 0;
 
-    WCHAR wpath[MAX_PATH];
-    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, MAX_PATH);
-
     GpBitmap *bmp = NULL;
-    if (GdipCreateBitmapFromFile(wpath, &bmp) != 0 || !bmp) {
-        return 0;
+    const unsigned char *vdata = NULL;
+    unsigned int vsz = 0;
+    if (win_vfs_find(path, &vdata, &vsz)) {
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, vsz);
+        if (hg) {
+            void *p = GlobalLock(hg);
+            if (p) { memcpy(p, vdata, vsz); GlobalUnlock(hg); }
+            IStream *stm = NULL;
+            if (CreateStreamOnHGlobal(hg, TRUE, &stm) == S_OK && stm) {
+                GdipCreateBitmapFromStream(stm, &bmp);
+                stm->lpVtbl->Release(stm);
+            } else {
+                GlobalFree(hg);
+            }
+        }
+    }
+    if (!bmp) {
+        WCHAR wpath[MAX_PATH];
+        MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, MAX_PATH);
+        if (GdipCreateBitmapFromFile(wpath, &bmp) != 0 || !bmp) {
+            return 0;
+        }
     }
 
     UINT w = 0, h = 0;
@@ -199,11 +289,19 @@ static void register_game_fonts(void) {
         NULL
     };
     for (int i = 0; fonts[i]; i++) {
-        AddFontResourceExA(fonts[i], FR_PRIVATE, NULL);
+        const unsigned char *fdata = NULL;
+        unsigned int fsz = 0;
+        if (win_vfs_find(fonts[i], &fdata, &fsz)) {
+            DWORD nfonts = 0;
+            AddFontMemResourceEx((PVOID)fdata, (DWORD)fsz, NULL, &nfonts);
+        } else {
+            AddFontResourceExA(fonts[i], FR_PRIVATE, NULL);
+        }
     }
 }
 
 int gfx_init(HWND hwnd) {
+    win_vfs_init();
     GdiplusStartupInput_C input;
     memset(&input, 0, sizeof(input));
     input.GdiplusVersion = 1;

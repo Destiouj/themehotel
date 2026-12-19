@@ -60,6 +60,7 @@ enum ExtraTex {
 // Lifecycle
 #if defined(_WIN32) && !defined(TH_SOFTWARE_GFX)
 int  gfx_init(HWND hwnd);
+int  win_vfs_find(const char *path, const unsigned char **out_data, unsigned int *out_sz);
 #else
 int  gfx_init(const char *pak_path);
 int  gfx_init_mem(const unsigned char *data, unsigned int size);
