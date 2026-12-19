@@ -1,4 +1,4 @@
-name: Mac OS 9 PPC Build
+name: Build & Release
 
 on:
   push:
@@ -15,6 +15,22 @@ env:
     libboost-all-dev bison flex texinfo ruby
 
 jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          base=$(sed -n 's/^#define THEMEHOTEL_VERSION "\([^"]*\)".*/\1/p' c_port/os9/version.h)
+          maj_min="${base%.*}"
+          ver="${maj_min}.${GITHUB_RUN_NUMBER}"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "Release version: $ver"
+
   host:
     name: Host C99 software tests
     runs-on: ubuntu-latest
@@ -27,6 +43,49 @@ jobs:
           sudo apt-get install -y -q cmake ninja-build python3-pil
       - name: Pack assets, build, and run host C99 tests
         run: ./build.sh host
+
+  windows:
+    name: Windows x64 build
+    needs: [meta]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure MinGW-W64 GCC on PATH
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            if (Test-Path "C:\msys64\mingw64\bin\gcc.exe") {
+              "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            } else {
+              choco install mingw -y --no-progress
+              "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+      - name: Build themehotel.exe
+        shell: cmd
+        run: c_port\build.bat
+      - name: Package Windows release zip
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.meta.outputs.version }}"
+          New-Item -ItemType Directory -Path pkg\c_port, pkg\dcmp\sounds | Out-Null
+          Copy-Item README.md pkg\
+          Copy-Item c_port\themehotel.exe pkg\c_port\
+          Copy-Item c_port\assets\audio pkg\c_port\assets\audio -Recurse
+          Copy-Item c_port\assets\dirt pkg\c_port\assets\dirt -Recurse
+          Copy-Item c_port\assets\ui pkg\c_port\assets\ui -Recurse
+          Copy-Item dcmp\sprites pkg\dcmp\sprites -Recurse
+          Copy-Item dcmp\buttons pkg\dcmp\buttons -Recurse
+          Copy-Item dcmp\fonts pkg\dcmp\fonts -Recurse
+          Copy-Item dcmp\sounds\509_*.mp3, dcmp\sounds\510_*.mp3 pkg\dcmp\sounds\
+          Compress-Archive -Path pkg\* -DestinationPath "ThemeHotel-win-x64-v${ver}.zip" -CompressionLevel Optimal
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ThemeHotel-win-x64-${{ needs.meta.outputs.version }}
+          path: ThemeHotel-win-x64-v${{ needs.meta.outputs.version }}.zip
+          if-no-files-found: error
 
   toolchain:
     name: Retro68 toolchain
@@ -60,12 +119,10 @@ jobs:
           key: retro68-${{ runner.os }}-${{ hashFiles('toolchain/build.sh') }}
 
   ppc:
-    name: Mac OS 9 PPC build
-    needs: [host, toolchain]
+    name: Mac OS 9 PPC build (single app)
+    needs: [meta, host, toolchain]
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    outputs:
-      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - name: Restore Retro68 toolchain
@@ -78,25 +135,54 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q $RETRO68_DEPS python3-pil
-      - name: Read version
-        id: meta
+      - name: Stamp CI version
         run: |
-          ver=$(sed -n 's/^#define THEMEHOTEL_VERSION "\([^"]*\)".*/\1/p' c_port/os9/version.h)
-          echo "version=$ver" >> "$GITHUB_OUTPUT"
-          echo "Building Theme Hotel OS 9 $ver"
-      - name: Build Theme Hotel for Mac OS 9
+          ver="${{ needs.meta.outputs.version }}"
+          sed -i "s/^#define THEMEHOTEL_VERSION \"[^\"]*\"/#define THEMEHOTEL_VERSION \"${ver}\"/" c_port/os9/version.h
+          echo "Building self-contained Theme Hotel OS 9 $ver"
+      - name: Build self-contained Theme Hotel for Mac OS 9
         run: ./build.sh ppc
-      - name: Package OS 9 bundle
-        run: |
-          ver="${{ steps.meta.outputs.version }}"
-          mkdir -p pkg
-          cp "build/ppc/dist/ThemeHotel-${ver}.app.bin" pkg/
-          cp "build/ppc/dist/ThemeHotel-${ver}.hqx" pkg/
-          cp "build/ppc/dist/themehotel.pak" pkg/
-          (cd pkg && zip -9 "../ThemeHotel-macos9-ppc-v${ver}.zip" *)
       - name: Upload Mac OS 9 artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ThemeHotel-macos9-ppc-${{ steps.meta.outputs.version }}
-          path: ThemeHotel-macos9-ppc-v${{ steps.meta.outputs.version }}.zip
+          name: ThemeHotel-macos9-ppc-${{ needs.meta.outputs.version }}
+          path: |
+            build/ppc/dist/ThemeHotel-${{ needs.meta.outputs.version }}.app.bin
+            build/ppc/dist/ThemeHotel-${{ needs.meta.outputs.version }}.hqx
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [meta, host, windows, ppc]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          SHA: ${{ github.sha }}
+        run: |
+          SHORT="${SHA:0:7}"
+          TAG="v${VERSION}"
+          WIN="artifacts/ThemeHotel-win-x64-v${VERSION}.zip"
+          APP="artifacts/ThemeHotel-${VERSION}.app.bin"
+          HQX="artifacts/ThemeHotel-${VERSION}.hqx"
+          NOTES=$(printf "## Theme Hotel %s (%s)\n\n### Downloads\n- **Windows (x64):** \`ThemeHotel-win-x64-v%s.zip\` — extract and run \`c_port\\\\themehotel.exe\`\n- **Mac OS 9 (PowerPC, self-contained single app):** \`ThemeHotel-%s.app.bin\` (MacBinary) or \`ThemeHotel-%s.hqx\` (BinHex) — assets embedded, no sidecar files needed\n\n### Controls\n- Mac OS 9 1-button mouse: hold \`Option\` or \`Control\` and drag to pan the camera\n- No original \`.swf\` files are included.\n" "$VERSION" "$SHORT" "$VERSION" "$VERSION" "$VERSION")
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$WIN" "$APP" "$HQX" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$WIN" "$APP" "$HQX" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$SHA" \
+              --title "Theme Hotel ${VERSION} (${SHORT})" \
+              --notes "$NOTES"
+          fi

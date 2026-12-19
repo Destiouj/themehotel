@@ -21,8 +21,8 @@ resource 'SIZE' (-1) {
 	reserved,
 	reserved,
 	reserved,
-	48 * 1024 * 1024,
-	16 * 1024 * 1024
+	64 * 1024 * 1024,
+	24 * 1024 * 1024
 };
 
 resource 'MBAR' (128) {

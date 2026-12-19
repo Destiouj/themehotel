@@ -107,6 +107,28 @@ int main(int argc, char **argv) {
     CHECK(gfx_sw_framebuffer() != NULL, "Software framebuffer rendered cleanly");
 
     gfx_shutdown();
+
+    /* Also verify embedded in-memory pak path used by self-contained Mac OS 9 app */
+    FILE *pf = fopen(pak, "rb");
+    if (pf) {
+        fseek(pf, 0, SEEK_END);
+        long sz = ftell(pf);
+        fseek(pf, 0, SEEK_SET);
+        unsigned char *buf = (sz > 0) ? (unsigned char *)malloc((size_t)sz) : NULL;
+        int mem_ok = 0;
+        if (buf && fread(buf, 1, (size_t)sz, pf) == (size_t)sz) {
+            if (gfx_init_mem(buf, (unsigned int)sz)) {
+                gfx_begin_frame(0.32f, 0.67f, 0.96f);
+                ui_render(350.0f, 250.0f, 0);
+                mem_ok = (gfx_sw_framebuffer() != NULL);
+                gfx_shutdown();
+            }
+        }
+        free(buf);
+        fclose(pf);
+        CHECK(mem_ok, "In-memory embedded pak init + render works");
+    }
+
     printf("SUMMARY: %s\n", ok ? "ALL PASS" : "HAS FAIL");
     return ok ? 0 : 1;
 }

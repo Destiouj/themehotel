@@ -12,6 +12,10 @@
 
 extern int gfx_sw_load_sfx(int sfx_id, unsigned char **out_pcm, unsigned int *out_len);
 
+static const unsigned char kEmbeddedPak[] = {
+#embed "../assets/themehotel.pak"
+};
+
 enum {
     kWinW = 700,
     kWinH = 500,
@@ -208,8 +212,8 @@ int main(void) {
         DrawMenuBar();
     }
 
-    if (!gfx_init("themehotel.pak")) {
-        show_error_alert("Could not open themehotel.pak. Place themehotel.pak in the same folder as ThemeHotel.");
+    if (!gfx_init_mem(kEmbeddedPak, (unsigned int)sizeof(kEmbeddedPak))) {
+        show_error_alert("Failed to initialize embedded Theme Hotel assets.");
         return 1;
     }
 

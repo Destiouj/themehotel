@@ -18,7 +18,7 @@
 #define PAK_KIND_FONT     5
 #define PAK_KIND_SFX      6
 
-#define MAX_TEX_CACHE_BYTES (28u * 1024u * 1024u)
+#define MAX_TEX_CACHE_BYTES (24u * 1024u * 1024u)
 #define MAX_TEX_SLOTS       512
 #define MAX_FONT_SLOTS      36
 
@@ -60,6 +60,8 @@ typedef struct SwFont {
 
 static uint32_t g_fb[FB_W * FB_H];
 static FILE    *g_pak = NULL;
+static const uint8_t *g_pak_mem = NULL;
+static uint32_t g_pak_mem_sz = 0;
 static PakEntry *g_idx = NULL;
 static uint32_t g_idx_count = 0;
 
@@ -97,6 +99,17 @@ static uint8_t f_to_u8(float f) {
     if (f <= 0.0f) return 0;
     if (f >= 1.0f) return 255;
     return (uint8_t)(f * 255.0f + 0.5f);
+}
+
+static int pak_read_at(uint32_t offset, void *dst, uint32_t sz) {
+    if (g_pak_mem) {
+        if (offset > g_pak_mem_sz || sz > g_pak_mem_sz - offset) return 0;
+        memcpy(dst, g_pak_mem + offset, sz);
+        return 1;
+    }
+    if (!g_pak) return 0;
+    fseek(g_pak, (long)offset, SEEK_SET);
+    return fread(dst, 1, sz, g_pak) == sz;
 }
 
 static const PakEntry *pak_find(uint16_t kind, uint16_t id, uint16_t frame) {
@@ -166,7 +179,7 @@ static SwTex *load_tex(uint16_t kind, uint16_t id, uint16_t frame) {
         }
     }
     const PakEntry *e = pak_find(kind, id, frame);
-    if (!e || e->enc != 1 || e->w == 0 || e->h == 0 || !g_pak) return NULL;
+    if (!e || e->enc != 1 || e->w == 0 || e->h == 0 || (!g_pak && !g_pak_mem)) return NULL;
 
     uint32_t npix = (uint32_t)e->w * (uint32_t)e->h;
     uint32_t bytes = npix * 4u;
@@ -188,20 +201,25 @@ static SwTex *load_tex(uint16_t kind, uint16_t id, uint16_t frame) {
         if (slot < 0) return NULL;
     }
 
-    uint8_t *raw = (uint8_t *)malloc(e->size);
     uint32_t *px = (uint32_t *)calloc(npix, 4u);
-    if (!raw || !px) {
+    if (!px) return NULL;
+    int decoded = 0;
+    if (g_pak_mem) {
+        if (e->offset <= g_pak_mem_sz && e->size <= g_pak_mem_sz - e->offset) {
+            decoded = decode_argb_rle(g_pak_mem + e->offset, e->size, px, npix);
+        }
+    } else {
+        uint8_t *raw = (uint8_t *)malloc(e->size);
+        if (!raw) { free(px); return NULL; }
+        if (pak_read_at(e->offset, raw, e->size)) {
+            decoded = decode_argb_rle(raw, e->size, px, npix);
+        }
         free(raw);
+    }
+    if (!decoded) {
         free(px);
         return NULL;
     }
-    fseek(g_pak, (long)e->offset, SEEK_SET);
-    if (fread(raw, 1, e->size, g_pak) != e->size || !decode_argb_rle(raw, e->size, px, npix)) {
-        free(raw);
-        free(px);
-        return NULL;
-    }
-    free(raw);
 
     SwTex *t = &g_tex[slot];
     t->valid = 1;
@@ -236,8 +254,7 @@ static void load_all_fonts(void) {
         if (e->kind != PAK_KIND_FONT || e->enc != 2) continue;
         uint8_t *buf = (uint8_t *)malloc(e->size);
         if (!buf) continue;
-        fseek(g_pak, (long)e->offset, SEEK_SET);
-        if (fread(buf, 1, e->size, g_pak) != e->size) { free(buf); continue; }
+        if (!pak_read_at(e->offset, buf, e->size)) { free(buf); continue; }
 
         SwFont *f = &g_fonts[g_font_count++];
         memset(f, 0, sizeof(*f));
@@ -268,13 +285,12 @@ static void load_all_fonts(void) {
 }
 
 int gfx_sw_load_sfx(int sfx_id, unsigned char **out_pcm, unsigned int *out_len) {
-    if (!g_pak || !out_pcm || !out_len) return 0;
+    if ((!g_pak && !g_pak_mem) || !out_pcm || !out_len) return 0;
     const PakEntry *e = pak_find(PAK_KIND_SFX, (uint16_t)sfx_id, 0);
     if (!e || e->enc != 3 || e->size == 0) return 0;
     unsigned char *buf = (unsigned char *)malloc(e->size);
     if (!buf) return 0;
-    fseek(g_pak, (long)e->offset, SEEK_SET);
-    if (fread(buf, 1, e->size, g_pak) != e->size) {
+    if (!pak_read_at(e->offset, buf, e->size)) {
         free(buf);
         return 0;
     }
@@ -283,39 +299,18 @@ int gfx_sw_load_sfx(int sfx_id, unsigned char **out_pcm, unsigned int *out_len) 
     return 1;
 }
 
-int gfx_init(const char *pak_path) {
-    const char *candidates[4] = {
-        pak_path,
-        "themehotel.pak",
-        "assets/themehotel.pak",
-        "c_port/assets/themehotel.pak"
-    };
-    g_pak = NULL;
-    for (int i = 0; i < 4; i++) {
-        if (!candidates[i] || !candidates[i][0]) continue;
-        g_pak = fopen(candidates[i], "rb");
-        if (g_pak) break;
-    }
-    if (!g_pak) return 0;
-
+static int gfx_parse_pak_index(void) {
     uint8_t hdr[16];
-    if (fread(hdr, 1, 16, g_pak) != 16) { fclose(g_pak); g_pak = NULL; return 0; }
-    if (memcmp(hdr, "THPK", 4) != 0 || rd_be32(hdr + 4) != 1u) {
-        fclose(g_pak);
-        g_pak = NULL;
-        return 0;
-    }
+    if (!pak_read_at(0, hdr, 16)) return 0;
+    if (memcmp(hdr, "THPK", 4) != 0 || rd_be32(hdr + 4) != 1u) return 0;
     uint32_t count = rd_be32(hdr + 8);
     uint32_t idx_off = rd_be32(hdr + 12);
     g_idx = (PakEntry *)malloc((size_t)count * sizeof(PakEntry));
-    if (!g_idx) { fclose(g_pak); g_pak = NULL; return 0; }
-
-    fseek(g_pak, (long)idx_off, SEEK_SET);
+    if (!g_idx) return 0;
     for (uint32_t i = 0; i < count; i++) {
         uint8_t row[20];
-        if (fread(row, 1, 20, g_pak) != 20) {
+        if (!pak_read_at(idx_off + i * 20u, row, 20)) {
             free(g_idx); g_idx = NULL;
-            fclose(g_pak); g_pak = NULL;
             return 0;
         }
         g_idx[i].kind   = rd_be16(row + 0);
@@ -333,6 +328,43 @@ int gfx_init(const char *pak_path) {
     return 1;
 }
 
+int gfx_init_mem(const unsigned char *data, unsigned int size) {
+    if (!data || size < 16u) return 0;
+    g_pak = NULL;
+    g_pak_mem = (const uint8_t *)data;
+    g_pak_mem_sz = (uint32_t)size;
+    if (!gfx_parse_pak_index()) {
+        g_pak_mem = NULL;
+        g_pak_mem_sz = 0;
+        return 0;
+    }
+    return 1;
+}
+
+int gfx_init(const char *pak_path) {
+    const char *candidates[4] = {
+        pak_path,
+        "themehotel.pak",
+        "assets/themehotel.pak",
+        "c_port/assets/themehotel.pak"
+    };
+    g_pak_mem = NULL;
+    g_pak_mem_sz = 0;
+    g_pak = NULL;
+    for (int i = 0; i < 4; i++) {
+        if (!candidates[i] || !candidates[i][0]) continue;
+        g_pak = fopen(candidates[i], "rb");
+        if (g_pak) break;
+    }
+    if (!g_pak) return 0;
+    if (!gfx_parse_pak_index()) {
+        fclose(g_pak);
+        g_pak = NULL;
+        return 0;
+    }
+    return 1;
+}
+
 void gfx_shutdown(void) {
     for (int i = 0; i < MAX_TEX_SLOTS; i++) {
         if (g_tex[i].px) free(g_tex[i].px);
@@ -347,6 +379,7 @@ void gfx_shutdown(void) {
     g_font_count = 0;
     free(g_idx); g_idx = NULL; g_idx_count = 0;
     if (g_pak) { fclose(g_pak); g_pak = NULL; }
+    g_pak_mem = NULL; g_pak_mem_sz = 0;
 }
 
 const unsigned int *gfx_sw_framebuffer(void) {

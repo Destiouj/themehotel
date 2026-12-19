@@ -46,6 +46,8 @@ if(CMAKE_SYSTEM_NAME MATCHES "Retro")
     target_include_directories(ThemeHotel PRIVATE c_port/src c_port/generated c_port/os9)
     target_compile_definitions(ThemeHotel PRIVATE TH_SOFTWARE_GFX=1 TH_MACOS9=1)
     target_compile_options(ThemeHotel PRIVATE -O2)
+    set_source_files_properties(${CMAKE_SOURCE_DIR}/c_port/src/main_os9.c PROPERTIES
+        OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/c_port/assets/themehotel.pak)
     target_link_libraries(ThemeHotel m)
 else()
     add_executable(themehotel_host_test

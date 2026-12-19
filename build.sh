@@ -24,8 +24,7 @@ case "${1:-ppc}" in
         cp build/ppc/ThemeHotel.bin "build/ppc/dist/ThemeHotel-$ver.app.bin"
         python3 tools/binhex.py "build/ppc/dist/ThemeHotel-$ver.app.bin" "build/ppc/dist/ThemeHotel-$ver.hqx"
         python3 tools/binhex.py --compare "build/ppc/dist/ThemeHotel-$ver.hqx" "build/ppc/dist/ThemeHotel-$ver.app.bin"
-        cp c_port/assets/themehotel.pak build/ppc/dist/themehotel.pak
-        echo "Built build/ppc/dist/ThemeHotel-$ver.app.bin, .hqx, and themehotel.pak"
+        echo "Built self-contained build/ppc/dist/ThemeHotel-$ver.app.bin and .hqx"
         ;;
     *)
         echo "usage: $0 [pak|host|ppc]" >&2

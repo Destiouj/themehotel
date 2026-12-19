@@ -62,6 +62,7 @@ enum ExtraTex {
 int  gfx_init(HWND hwnd);
 #else
 int  gfx_init(const char *pak_path);
+int  gfx_init_mem(const unsigned char *data, unsigned int size);
 const unsigned int *gfx_sw_framebuffer(void);
 void gfx_sw_save_png_test(const char *path);
 #endif
