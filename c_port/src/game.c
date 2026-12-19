@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
@@ -449,7 +450,11 @@ static void spawn_menu_guest(float start_x, int dir_mode) {
 
 void game_init(void) {
     memset(&g_game, 0, sizeof(g_game));
+#ifdef _WIN32
     srand(GetTickCount());
+#else
+    srand((unsigned int)time(NULL));
+#endif
     g_game.screen = SCR_SOUND_PROMPT;
     g_game.open_win = WIN_NONE;
     g_game.mode = MODE_SELECT;
