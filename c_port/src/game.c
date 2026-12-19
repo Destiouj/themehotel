@@ -4,8 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
+#endif
 
 GameState g_game;
 static int g_cam_follow = 0;
@@ -66,7 +68,12 @@ static void update_cam_follow(float real_dt) {
     }
 }
 
+#ifndef MAX_PATH
+#define MAX_PATH 260
+#endif
+
 static void get_save_path(int slot, char *out, size_t out_sz, int make_dir) {
+#if defined(_WIN32)
     char exe[MAX_PATH];
     DWORD len = GetModuleFileNameA(NULL, exe, MAX_PATH);
     if (len > 0 && len < MAX_PATH) {
@@ -81,6 +88,14 @@ static void get_save_path(int slot, char *out, size_t out_sz, int make_dir) {
         if (make_dir) _mkdir("saves");
         snprintf(out, out_sz, "saves/slot%d.dat", slot);
     }
+#elif defined(TH_MACOS9)
+    /* Keep short filenames (well under HFS+ 31-char FSSpec limit) next to app */
+    (void)make_dir;
+    snprintf(out, out_sz, "th_save%d.dat", slot);
+#else
+    (void)make_dir;
+    snprintf(out, out_sz, "th_save%d.dat", slot);
+#endif
 }
 
 // Exact 1:1 tables from dcmp/scripts/HotelCommon/Config.as
@@ -456,7 +471,9 @@ void game_init(void) {
     for (int i = 0; i < 6; i++) {
         spawn_menu_guest(frand(30.0f, 670.0f), -1);
     }
+#ifdef _WIN32
     _mkdir("saves");
+#endif
 }
 
 void game_new_hotel(const char *name) {
@@ -1765,8 +1782,12 @@ void game_update(float real_dt) {
     }
 }
 
-// ---- Save / Load (simple binary format under saves/slotN.dat) ----
-#define SAVE_MAGIC 0x48544D32u
+// ---- Save / Load (simple binary format, endian-tagged per architecture) ----
+#if defined(__BIG_ENDIAN__) || defined(__powerpc__) || defined(TH_MACOS9)
+#define SAVE_MAGIC 0x48544D42u /* 'HTMB' big-endian PPC */
+#else
+#define SAVE_MAGIC 0x48544D32u /* 'HTM2' little-endian x86/x64 */
+#endif
 
 int game_save_slot(int slot) {
     if (slot < 1 || slot > MAX_SAVE_SLOTS) return 0;

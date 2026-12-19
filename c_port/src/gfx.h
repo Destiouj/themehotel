@@ -1,17 +1,27 @@
 #pragma once
 
+#if defined(_WIN32) && !defined(TH_SOFTWARE_GFX)
 #include <windows.h>
 #include <GL/gl.h>
+#endif
 #include "../generated/asset_defs.h"
 
 #define STAGE_W 700.0f
 #define STAGE_H 500.0f
 
+#if defined(_WIN32) && !defined(TH_SOFTWARE_GFX)
 typedef struct Texture {
     GLuint id;
     int w, h;
     int loaded;
 } Texture;
+#else
+typedef struct Texture {
+    unsigned int id; /* index + 1 in software texture cache */
+    int w, h;
+    int loaded;
+} Texture;
+#endif
 
 typedef struct UiTexId {
     int dummy;
@@ -48,7 +58,13 @@ enum ExtraTex {
 };
 
 // Lifecycle
+#if defined(_WIN32) && !defined(TH_SOFTWARE_GFX)
 int  gfx_init(HWND hwnd);
+#else
+int  gfx_init(const char *pak_path);
+const unsigned int *gfx_sw_framebuffer(void);
+void gfx_sw_save_png_test(const char *path);
+#endif
 void gfx_shutdown(void);
 void gfx_resize(int win_w, int win_h);
 void gfx_begin_frame(float r, float g, float b);
@@ -76,9 +92,18 @@ void gfx_draw_button(enum ButtonId id, int state, float x, float y, float scale_
 void gfx_draw_extra(enum ExtraTex id, float x, float y, float w, float h, float a);
 
 void gfx_fill_rect(float x, float y, float w, float h, float r, float g, float b, float a);
+void gfx_fill_gradient_v(float x, float y, float w, float h,
+                         float r0, float g0, float b0, float a0,
+                         float r1, float g1, float b1, float a1);
+void gfx_fill_gradient_h(float x, float y, float w, float h,
+                         float r0, float g0, float b0, float a0,
+                         float r1, float g1, float b1, float a1);
 void gfx_stroke_rect(float x, float y, float w, float h, float thickness, float r, float g, float b, float a);
 void gfx_fill_round_rect(float x, float y, float w, float h, float radius, float r, float g, float b, float a);
 void gfx_draw_line(float x1, float y1, float x2, float y2, float thickness, float r, float g, float b, float a);
+void gfx_draw_line_grad(float x1, float y1, float x2, float y2, float thickness,
+                        float r0, float g0, float b0, float a0,
+                        float r1, float g1, float b1, float a1);
 void gfx_fill_circle(float cx, float cy, float radius, float r, float g, float b, float a);
 
 // Scissor clipping in stage coordinates

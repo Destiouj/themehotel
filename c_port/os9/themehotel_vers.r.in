@@ -1,0 +1,13 @@
+#include "MacTypes.r"
+
+resource 'vers' (1) {
+	0x@TH_VERS_MAJOR@, 0x@TH_VERS_MINOR@, @TH_VERS_STAGE@, 0x00, verUS,
+	"@TH_VERSION@",
+	"@TH_VERSION@, Theme Hotel for Mac OS 9"
+};
+
+resource 'vers' (2) {
+	0x@TH_VERS_MAJOR@, 0x@TH_VERS_MINOR@, @TH_VERS_STAGE@, 0x00, verUS,
+	"@TH_VERSION@",
+	"Theme Hotel @TH_VERSION@"
+};

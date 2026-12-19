@@ -524,12 +524,42 @@ void gfx_fill_round_rect(float x, float y, float w, float h, float radius, float
     glEnd();
 }
 
+void gfx_fill_gradient_v(float x, float y, float w, float h,
+                         float r0, float g0, float b0, float a0,
+                         float r1, float g1, float b1, float a1) {
+    glBegin(GL_QUADS);
+    glColor4f(r0, g0, b0, a0); glVertex2f(x,     y);     glVertex2f(x + w, y);
+    glColor4f(r1, g1, b1, a1); glVertex2f(x + w, y + h); glVertex2f(x,     y + h);
+    glEnd();
+}
+
+void gfx_fill_gradient_h(float x, float y, float w, float h,
+                         float r0, float g0, float b0, float a0,
+                         float r1, float g1, float b1, float a1) {
+    glBegin(GL_QUADS);
+    glColor4f(r0, g0, b0, a0); glVertex2f(x,     y);
+    glColor4f(r1, g1, b1, a1); glVertex2f(x + w, y);
+    glColor4f(r1, g1, b1, a1); glVertex2f(x + w, y + h);
+    glColor4f(r0, g0, b0, a0); glVertex2f(x,     y + h);
+    glEnd();
+}
+
 void gfx_draw_line(float x1, float y1, float x2, float y2, float thickness, float r, float g, float b, float a) {
     glColor4f(r, g, b, a);
     glLineWidth(thickness);
     glBegin(GL_LINES);
     glVertex2f(x1, y1);
     glVertex2f(x2, y2);
+    glEnd();
+}
+
+void gfx_draw_line_grad(float x1, float y1, float x2, float y2, float thickness,
+                        float r0, float g0, float b0, float a0,
+                        float r1, float g1, float b1, float a1) {
+    glLineWidth(thickness);
+    glBegin(GL_LINES);
+    glColor4f(r0, g0, b0, a0); glVertex2f(x1, y1);
+    glColor4f(r1, g1, b1, a1); glVertex2f(x2, y2);
     glEnd();
 }
 

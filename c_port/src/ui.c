@@ -79,10 +79,9 @@ static const float g_tab_y[CAT_COUNT] = { 152.05f, 188.05f, 224.0f, 260.0f, 296.
 // =========================================================================
 static void render_world(void) {
     // Crisp sky gradient (classic Flash sunny cyan -> light sky)
-    glBegin(GL_QUADS);
-    glColor3f(0.32f, 0.67f, 0.96f); glVertex2f(0, 0); glVertex2f(STAGE_W, 0);
-    glColor3f(0.76f, 0.92f, 1.00f); glVertex2f(STAGE_W, STAGE_H); glVertex2f(0, STAGE_H);
-    glEnd();
+    gfx_fill_gradient_v(0.0f, 0.0f, STAGE_W, STAGE_H,
+                        0.32f, 0.67f, 0.96f, 1.0f,
+                        0.76f, 0.92f, 1.00f, 1.0f);
 
     // Parallax city/cloud/mountain background (matched 1:1 to Ruffle SWF step_24.png!)
     float bg_wy = 2663.0f;
@@ -108,10 +107,9 @@ static void render_world(void) {
         if (fy < 36.0f || fy > 448.0f) continue;
         float lx = fminf(sx_r - 4.0f, STAGE_W - 6.0f);
         // Short soft right-edge fade line (matches user's OG screenshot!)
-        glBegin(GL_LINES);
-        glColor4f(1.0f, 1.0f, 1.0f, 0.0f); glVertex2f(lx - 130.0f, fy);
-        glColor4f(1.0f, 1.0f, 1.0f, 0.42f); glVertex2f(lx, fy);
-        glEnd();
+        gfx_draw_line_grad(lx - 130.0f, fy, lx, fy, 1.0f,
+                           1.0f, 1.0f, 1.0f, 0.0f,
+                           1.0f, 1.0f, 1.0f, 0.42f);
         char flbl[16];
         snprintf(flbl, sizeof(flbl), "floor %d", fl);
         gfx_draw_text(flbl, lx, fy + 2.0f, 10.0f, "Cooper Black", 0, 0xFFFFFFDDu, 2, 0x00000066u);
@@ -346,10 +344,9 @@ static void render_world(void) {
 // =========================================================================
 static void render_sound_prompt(void) {
     // 1:1 Preloader screen from Ruffle step_4.png!
-    glBegin(GL_QUADS);
-    glColor3f(0.32f, 0.72f, 0.99f); glVertex2f(0, 0); glVertex2f(STAGE_W, 0);
-    glColor3f(0.24f, 0.51f, 0.70f); glVertex2f(STAGE_W, STAGE_H); glVertex2f(0, STAGE_H);
-    glEnd();
+    gfx_fill_gradient_v(0.0f, 0.0f, STAGE_W, STAGE_H,
+                        0.32f, 0.72f, 0.99f, 1.0f,
+                        0.24f, 0.51f, 0.70f, 1.0f);
     gfx_draw_extra(TEX_LOGO, 110.9f, 52.0f, 480.0f, 108.0f, 1.0f);
     gfx_draw_extra(TEX_BW_PANEL, 204.0f, 226.0f, 292.0f, 142.0f, 1.0f);
     gfx_draw_text("Play Game !", 350.0f, 236.0f, 20.0f, "Cooper Black", 0, 0xFFFFFFFFu, 1, 0x0A2444CCu);
@@ -438,12 +435,9 @@ static void render_hud(void) {
     if (rep_frac > 0.01f) {
         float bw = 90.0f * rep_frac;
         gfx_push_clip(26.0f, 480.0f, bw, 14.0f);
-        glBegin(GL_QUADS);
-        glColor3f(0.95f, 0.55f, 0.10f); glVertex2f(26.0f, 480.0f);
-        glColor3f(0.32f, 0.85f, 0.18f); glVertex2f(116.0f, 480.0f);
-        glColor3f(0.22f, 0.68f, 0.10f); glVertex2f(116.0f, 494.0f);
-        glColor3f(0.85f, 0.38f, 0.05f); glVertex2f(26.0f, 494.0f);
-        glEnd();
+        gfx_fill_gradient_h(26.0f, 480.0f, 90.0f, 14.0f,
+                            0.95f, 0.55f, 0.10f, 1.0f,
+                            0.27f, 0.76f, 0.14f, 1.0f);
         gfx_pop_clip();
     }
     gfx_draw_extra(TEX_GUI_REPFRAME, 25.5f, 479.5f, 91.0f, 15.0f, 1.0f);
@@ -1504,13 +1498,13 @@ void ui_on_char(char ch) {
 
 void ui_on_key_down(int vk) {
     if (g_game.open_win == WIN_ENTER_NAME) return;
-    if (vk == VK_ESCAPE) {
+    if (vk == TH_KEY_ESCAPE) {
         if (g_game.open_win != WIN_NONE) g_game.open_win = WIN_NONE;
         else if (g_game.mode != MODE_SELECT) g_game.mode = MODE_SELECT;
         return;
     }
     if (g_game.screen != SCR_GAME) return;
-    if (vk == VK_SPACE) g_game.speed = (g_game.speed == 0) ? 1 : 0;
+    if (vk == TH_KEY_SPACE) g_game.speed = (g_game.speed == 0) ? 1 : 0;
     else if (vk == '1') g_game.speed = 1;
     else if (vk == '2') g_game.speed = 2;
     else if (vk == '3') g_game.speed = 4;

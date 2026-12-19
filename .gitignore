@@ -15,9 +15,15 @@ c_port/selftest.log
 # Original SWF (kept local only)
 *.swf
 
-# Release staging
+# Release staging & cross-build dirs
+build/
 release_pkg/
+toolchain/Retro68/
+toolchain/build/
 *.zip
+*.pak
+sw_*.bmp
+sw_*.png
 
 # Python cache
 __pycache__/

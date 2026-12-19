@@ -1,0 +1,334 @@
+/* Theme Hotel: 1:1 native C99 port for PowerPC Mac OS 9.1-9.2.2 (Retro68).
+ * Uses QuickDraw GWorld (700x500 k32ARGBPixelFormat) + Sound Manager PCM. */
+#include <Multiverse.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gfx.h"
+#include "game.h"
+#include "ui.h"
+#include "../os9/version.h"
+
+extern int gfx_sw_load_sfx(int sfx_id, unsigned char **out_pcm, unsigned int *out_len);
+
+enum {
+    kWinW = 700,
+    kWinH = 500,
+    kMenuApple = 128,
+    kMenuFile  = 129,
+    kFileQuit  = 1,
+    kSfxCount  = 5
+};
+
+static int         g_running = 1;
+static WindowPtr   g_win = NULL;
+static GWorldPtr   g_gw = NULL;
+static int         g_sound_on = 1;
+static int         g_music_on = 0;
+
+static SndChannelPtr  g_snd_chan = NULL;
+static unsigned char *g_sfx_pcm[kSfxCount];
+static unsigned int   g_sfx_len[kSfxCount];
+static SoundHeader    g_sfx_hdr[kSfxCount];
+
+static int g_mouse_down = 0;
+static float g_mouse_sx = 0.0f, g_mouse_sy = 0.0f;
+static int g_pan_drag = 0;
+static float g_pan_last_x = 0.0f, g_pan_last_y = 0.0f;
+
+static void init_sound(void) {
+    if (SndNewChannel(&g_snd_chan, sampledSynth, 0, NULL) != noErr) {
+        g_snd_chan = NULL;
+        return;
+    }
+    for (int i = 0; i < kSfxCount; i++) {
+        if (gfx_sw_load_sfx(i, &g_sfx_pcm[i], &g_sfx_len[i])) {
+            memset(&g_sfx_hdr[i], 0, sizeof(SoundHeader));
+            g_sfx_hdr[i].samplePtr = (Ptr)g_sfx_pcm[i];
+            g_sfx_hdr[i].length = g_sfx_len[i];
+            g_sfx_hdr[i].sampleRate = (UnsignedFixed)0x56220000u; /* 22050 Hz */
+            g_sfx_hdr[i].encode = stdSH;
+            g_sfx_hdr[i].baseFrequency = kMiddleC;
+        }
+    }
+}
+
+static void shutdown_sound(void) {
+    if (g_snd_chan) {
+        SndDisposeChannel(g_snd_chan, true);
+        g_snd_chan = NULL;
+    }
+    for (int i = 0; i < kSfxCount; i++) {
+        if (g_sfx_pcm[i]) { free(g_sfx_pcm[i]); g_sfx_pcm[i] = NULL; }
+    }
+}
+
+void app_play_sfx(SfxId id) {
+    if (!g_sound_on || !g_snd_chan || id < 0 || id >= kSfxCount) return;
+    if (!g_sfx_pcm[id] || g_sfx_len[id] == 0) return;
+    SndCommand cmd;
+    cmd.cmd = quietCmd;
+    cmd.param1 = 0;
+    cmd.param2 = 0;
+    SndDoImmediate(g_snd_chan, &cmd);
+    cmd.cmd = bufferCmd;
+    cmd.param1 = 0;
+    cmd.param2 = (long)&g_sfx_hdr[id];
+    SndDoImmediate(g_snd_chan, &cmd);
+}
+
+void app_play_music(int level_music) {
+    (void)level_music;
+}
+
+void app_set_sound_enabled(int on) { g_sound_on = on ? 1 : 0; }
+int  app_get_sound_enabled(void)   { return g_sound_on; }
+void app_set_music_enabled(int on) { g_music_on = on ? 1 : 0; }
+int  app_get_music_enabled(void)   { return g_music_on; }
+
+static int mac_key_down(const KeyMap km, unsigned short keycode) {
+    const unsigned char *bytes = (const unsigned char *)km;
+    return (bytes[keycode >> 3] & (1 << (keycode & 7))) != 0;
+}
+
+static void blit_framebuffer(void) {
+    if (!g_win || !g_gw) return;
+    PixMapHandle pm = GetGWorldPixMap(g_gw);
+    if (!pm) return;
+    if (!LockPixels(pm)) return;
+
+    unsigned char *base = (unsigned char *)GetPixBaseAddr(pm);
+    long row_bytes = (long)(GetPixRowBytes(pm) & 0x3FFF);
+    const unsigned int *fb = gfx_sw_framebuffer();
+    if (base && fb) {
+        for (int y = 0; y < kWinH; y++) {
+            unsigned int *dst = (unsigned int *)(base + (long)y * row_bytes);
+            memcpy(dst, fb + y * kWinW, (size_t)kWinW * 4u);
+        }
+    }
+    UnlockPixels(pm);
+
+    GrafPtr old_port;
+    GetPort(&old_port);
+    SetPort(g_win);
+    Rect r;
+    SetRect(&r, 0, 0, kWinW, kWinH);
+    CopyBits((BitMap *)*pm, &g_win->portBits, &r, &r, srcCopy, NULL);
+    SetPort(old_port);
+}
+
+static void handle_menu(long menu_res) {
+    short menu_id = HiWord(menu_res);
+    short item = LoWord(menu_res);
+    if (menu_id == kMenuApple) {
+        if (item == 1) {
+            Str255 ver;
+            const char *vs = THEMEHOTEL_VERSION;
+            size_t len = strlen(vs);
+            if (len > 250) len = 250;
+            ver[0] = (unsigned char)len;
+            memcpy(ver + 1, vs, len);
+            ParamText(ver, "\p", "\p", "\p");
+            Alert(138, NULL);
+        } else {
+            Str255 name;
+            GetMenuItemText(GetMenuHandle(kMenuApple), item, name);
+            OpenDeskAcc(name);
+        }
+    } else if (menu_id == kMenuFile) {
+        if (item == kFileQuit) g_running = 0;
+    }
+    HiliteMenu(0);
+}
+
+static void handle_key(const EventRecord *ev) {
+    unsigned char ch = (unsigned char)(ev->message & charCodeMask);
+    unsigned short kc = (unsigned short)((ev->message & keyCodeMask) >> 8);
+    if (ev->modifiers & cmdKey) {
+        long m = MenuKey((short)ch);
+        if (HiWord(m) != 0) { handle_menu(m); return; }
+    }
+    if (g_game.open_win == WIN_ENTER_NAME) {
+        if (ch == 8 || kc == 0x33) ui_on_char('\b');
+        else if (ch == 13 || ch == 3) ui_on_char('\r');
+        else if (ch >= 32 && ch < 127) ui_on_char((char)ch);
+        return;
+    }
+    if (kc == 0x35) { ui_on_key_down(TH_KEY_ESCAPE); return; }
+    if (ch == ' ')  { ui_on_key_down(TH_KEY_SPACE); return; }
+    if (ch >= 'a' && ch <= 'z') ch = (unsigned char)(ch - 32);
+    ui_on_key_down((int)ch);
+}
+
+static void update_mouse_pos(void) {
+    GrafPtr old_port;
+    GetPort(&old_port);
+    SetPort(g_win);
+    Point pt;
+    GetMouse(&pt);
+    SetPort(old_port);
+    g_mouse_sx = (float)pt.h;
+    g_mouse_sy = (float)pt.v;
+    if (g_pan_drag && g_game.screen == SCR_GAME) {
+        float dx = g_mouse_sx - g_pan_last_x;
+        float dy = g_mouse_sy - g_pan_last_y;
+        g_game.cam_x -= dx / g_game.zoom;
+        g_game.cam_y -= dy / g_game.zoom;
+        game_set_cam_follow(0);
+        game_clamp_camera();
+        g_pan_last_x = g_mouse_sx;
+        g_pan_last_y = g_mouse_sy;
+    }
+    ui_on_mouse_move(g_mouse_sx, g_mouse_sy);
+}
+
+static void show_error_alert(const char *msg) {
+    Str255 pmsg;
+    size_t len = strlen(msg);
+    if (len > 250) len = 250;
+    pmsg[0] = (unsigned char)len;
+    memcpy(pmsg + 1, msg, len);
+    ParamText(pmsg, "\p", "\p", "\p");
+    StopAlert(132, NULL);
+}
+
+int main(void) {
+    InitGraf(&qd.thePort);
+    InitFonts();
+    InitWindows();
+    InitMenus();
+    TEInit();
+    InitDialogs(NULL);
+    InitCursor();
+
+    Handle mbar = GetNewMBar(128);
+    if (mbar) {
+        SetMenuBar(mbar);
+        AppendResMenu(GetMenuHandle(kMenuApple), 'DRVR');
+        DrawMenuBar();
+    }
+
+    if (!gfx_init("themehotel.pak")) {
+        show_error_alert("Could not open themehotel.pak. Place themehotel.pak in the same folder as ThemeHotel.");
+        return 1;
+    }
+
+    Rect bounds;
+    SetRect(&bounds, 0, 0, kWinW, kWinH);
+    if (NewGWorld(&g_gw, 32, &bounds, NULL, NULL, 0) != noErr || !g_gw) {
+        show_error_alert("Failed to allocate 700x500 32-bit GWorld.");
+        gfx_shutdown();
+        return 1;
+    }
+
+    short scr_w = qd.screenBits.bounds.right - qd.screenBits.bounds.left;
+    short scr_h = qd.screenBits.bounds.bottom - qd.screenBits.bounds.top;
+    short wx = (scr_w > kWinW) ? (short)((scr_w - kWinW) / 2) : 20;
+    short wy = (scr_h > kWinH + 40) ? (short)((scr_h - kWinH) / 2 + 12) : 44;
+    Rect wr;
+    SetRect(&wr, wx, wy, (short)(wx + kWinW), (short)(wy + kWinH));
+    g_win = NewCWindow(NULL, &wr, "\pTheme Hotel", true, noGrowDocProc,
+                       (WindowPtr)-1, true, 0);
+    if (!g_win) {
+        DisposeGWorld(g_gw);
+        gfx_shutdown();
+        return 1;
+    }
+
+    init_sound();
+    game_init();
+    /* Skip Web Audio preloader prompt only if no SFX available */
+    unsigned long last_tick = TickCount();
+
+    while (g_running) {
+        EventRecord ev;
+        while (WaitNextEvent(everyEvent, &ev, 0, NULL)) {
+            switch (ev.what) {
+            case mouseDown: {
+                WindowPtr hit_win;
+                short part = FindWindow(ev.where, &hit_win);
+                if (part == inMenuBar) {
+                    handle_menu(MenuSelect(ev.where));
+                } else if (part == inSysWindow) {
+                    SystemClick(&ev, hit_win);
+                } else if (part == inDrag && hit_win == g_win) {
+                    Rect limit = qd.screenBits.bounds;
+                    InsetRect(&limit, 4, 4);
+                    DragWindow(hit_win, ev.where, &limit);
+                } else if (part == inGoAway && hit_win == g_win) {
+                    if (TrackGoAway(hit_win, ev.where)) g_running = 0;
+                } else if (part == inContent && hit_win == g_win) {
+                    SelectWindow(g_win);
+                    update_mouse_pos();
+                    g_mouse_down = 1;
+                    /* Option-drag or Control-drag pans camera on 1-button Mac mouse */
+                    if ((ev.modifiers & (optionKey | controlKey)) && g_game.screen == SCR_GAME) {
+                        g_pan_drag = 1;
+                        g_pan_last_x = g_mouse_sx;
+                        g_pan_last_y = g_mouse_sy;
+                    } else {
+                        ui_on_mouse_down(g_mouse_sx, g_mouse_sy, 0);
+                    }
+                }
+                break;
+            }
+            case mouseUp:
+                g_mouse_down = 0;
+                g_pan_drag = 0;
+                update_mouse_pos();
+                ui_on_mouse_up(g_mouse_sx, g_mouse_sy, 0);
+                break;
+            case keyDown:
+            case autoKey:
+                handle_key(&ev);
+                break;
+            case updateEvt:
+                if ((WindowPtr)ev.message == g_win) {
+                    BeginUpdate(g_win);
+                    blit_framebuffer();
+                    EndUpdate(g_win);
+                }
+                break;
+            default:
+                break;
+            }
+        }
+
+        unsigned long now = TickCount();
+        float dt = (float)(now - last_tick) / 60.0f;
+        last_tick = now;
+        if (dt <= 0.0f) dt = 1.0f / 60.0f;
+        if (dt > 0.1f) dt = 0.1f;
+
+        update_mouse_pos();
+
+        /* Smooth held-key camera panning (WASD / Arrow keys) */
+        if (g_game.screen == SCR_GAME && g_game.open_win == WIN_NONE) {
+            KeyMap km;
+            GetKeys(km);
+            float pan_spd = 420.0f / g_game.zoom;
+            int moved = 0;
+            if (mac_key_down(km, 0x7B) || mac_key_down(km, 0x00)) { g_game.cam_x -= pan_spd * dt; moved = 1; } /* Left / A */
+            if (mac_key_down(km, 0x7C) || mac_key_down(km, 0x02)) { g_game.cam_x += pan_spd * dt; moved = 1; } /* Right / D */
+            if (mac_key_down(km, 0x7E) || mac_key_down(km, 0x0D)) { g_game.cam_y -= pan_spd * dt; moved = 1; } /* Up / W */
+            if (mac_key_down(km, 0x7D) || mac_key_down(km, 0x01)) { g_game.cam_y += pan_spd * dt; moved = 1; } /* Down / S */
+            if (moved) {
+                game_set_cam_follow(0);
+                game_clamp_camera();
+            }
+        }
+
+        game_update(dt);
+        gfx_begin_frame(0.32f, 0.67f, 0.96f);
+        ui_render(g_mouse_sx, g_mouse_sy, g_mouse_down);
+        gfx_end_frame();
+        blit_framebuffer();
+    }
+
+    shutdown_sound();
+    if (g_win) DisposeWindow(g_win);
+    if (g_gw) DisposeGWorld(g_gw);
+    gfx_shutdown();
+    return 0;
+}
