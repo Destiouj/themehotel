@@ -49,7 +49,7 @@ static void init_sound(void) {
             g_sfx_hdr[i].length = g_sfx_len[i];
             g_sfx_hdr[i].sampleRate = (UnsignedFixed)0x56220000u; /* 22050 Hz */
             g_sfx_hdr[i].encode = stdSH;
-            g_sfx_hdr[i].baseFrequency = kMiddleC;
+            g_sfx_hdr[i].baseFrequency = 60; /* kMiddleC */
         }
     }
 }
@@ -65,7 +65,7 @@ static void shutdown_sound(void) {
 }
 
 void app_play_sfx(SfxId id) {
-    if (!g_sound_on || !g_snd_chan || id < 0 || id >= kSfxCount) return;
+    if (!g_sound_on || !g_snd_chan || (int)id < 0 || (int)id >= kSfxCount) return;
     if (!g_sfx_pcm[id] || g_sfx_len[id] == 0) return;
     SndCommand cmd;
     cmd.cmd = quietCmd;
@@ -87,9 +87,8 @@ int  app_get_sound_enabled(void)   { return g_sound_on; }
 void app_set_music_enabled(int on) { g_music_on = on ? 1 : 0; }
 int  app_get_music_enabled(void)   { return g_music_on; }
 
-static int mac_key_down(const KeyMap km, unsigned short keycode) {
-    const unsigned char *bytes = (const unsigned char *)km;
-    return (bytes[keycode >> 3] & (1 << (keycode & 7))) != 0;
+static int mac_key_down(const unsigned char km[16], unsigned short keycode) {
+    return (km[keycode >> 3] & (1u << (keycode & 7))) != 0;
 }
 
 static void blit_framebuffer(void) {
@@ -99,7 +98,7 @@ static void blit_framebuffer(void) {
     if (!LockPixels(pm)) return;
 
     unsigned char *base = (unsigned char *)GetPixBaseAddr(pm);
-    long row_bytes = (long)(GetPixRowBytes(pm) & 0x3FFF);
+    long row_bytes = (long)((*pm)->rowBytes & 0x3FFF);
     const unsigned int *fb = gfx_sw_framebuffer();
     if (base && fb) {
         for (int y = 0; y < kWinH; y++) {
@@ -129,7 +128,7 @@ static void handle_menu(long menu_res) {
             if (len > 250) len = 250;
             ver[0] = (unsigned char)len;
             memcpy(ver + 1, vs, len);
-            ParamText(ver, "\p", "\p", "\p");
+            ParamText(ver, (ConstStringPtr)"\p", (ConstStringPtr)"\p", (ConstStringPtr)"\p");
             Alert(138, NULL);
         } else {
             Str255 name;
@@ -189,7 +188,7 @@ static void show_error_alert(const char *msg) {
     if (len > 250) len = 250;
     pmsg[0] = (unsigned char)len;
     memcpy(pmsg + 1, msg, len);
-    ParamText(pmsg, "\p", "\p", "\p");
+    ParamText(pmsg, (ConstStringPtr)"\p", (ConstStringPtr)"\p", (ConstStringPtr)"\p");
     StopAlert(132, NULL);
 }
 
@@ -228,7 +227,7 @@ int main(void) {
     short wy = (scr_h > kWinH + 40) ? (short)((scr_h - kWinH) / 2 + 12) : 44;
     Rect wr;
     SetRect(&wr, wx, wy, (short)(wx + kWinW), (short)(wy + kWinH));
-    g_win = NewCWindow(NULL, &wr, "\pTheme Hotel", true, noGrowDocProc,
+    g_win = NewCWindow(NULL, &wr, (ConstStringPtr)"\pTheme Hotel", true, noGrowDocProc,
                        (WindowPtr)-1, true, 0);
     if (!g_win) {
         DisposeGWorld(g_gw);
@@ -263,7 +262,7 @@ int main(void) {
                     update_mouse_pos();
                     g_mouse_down = 1;
                     /* Option-drag or Control-drag pans camera on 1-button Mac mouse */
-                    if ((ev.modifiers & (optionKey | controlKey)) && g_game.screen == SCR_GAME) {
+                    if ((ev.modifiers & (optionKey | ControlKey)) && g_game.screen == SCR_GAME) {
                         g_pan_drag = 1;
                         g_pan_last_x = g_mouse_sx;
                         g_pan_last_y = g_mouse_sy;
@@ -305,7 +304,7 @@ int main(void) {
 
         /* Smooth held-key camera panning (WASD / Arrow keys) */
         if (g_game.screen == SCR_GAME && g_game.open_win == WIN_NONE) {
-            KeyMap km;
+            unsigned char km[16];
             GetKeys(km);
             float pan_spd = 420.0f / g_game.zoom;
             int moved = 0;
