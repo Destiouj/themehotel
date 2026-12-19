@@ -293,9 +293,23 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR cmd, int show) {
         g_game.open_win = WIN_LOAN;
         gfx_begin_frame(0.32f, 0.67f, 0.96f); ui_render(350, 250, 0); save_bmp_gl("ui_loan.bmp");
         g_game.open_win = WIN_BUILD;
-        g_game.build_cat = CAT_ROOMS;
+        g_game.build_cat = CAT_SERVICE;
         g_game.build_cat_selected = 1;
-        gfx_begin_frame(0.32f, 0.67f, 0.96f); ui_render(362, 152, 0); save_bmp_gl("ui_build.bmp");
+        gfx_begin_frame(0.32f, 0.67f, 0.96f); ui_render(404, 152, 0); save_bmp_gl("ui_build.bmp");
+        g_game.open_win = WIN_NONE;
+        int el_id = game_place_building(BT_ELEVATOR, 2400.0f, 0);
+        game_place_building(BT_ELEVATOR, 2400.0f, 1);
+        game_place_building(BT_LAUNDRY, 2520.0f, 0);
+        int g1 = game_place_staff_at(ROLE_RECEPTIONIST, 2490.0f, 0);
+        int g2 = game_place_staff_at(ROLE_CLEANER, 2505.0f, 0);
+        Building *elb = game_get_building_by_id(el_id);
+        if (elb) { elb->cabin_floor = 0.65f; elb->passengers = 2; }
+        Person *p1 = game_get_person_by_id(g1);
+        Person *p2 = game_get_person_by_id(g2);
+        if (p1) { p1->state = PS_RIDE_ELEVATOR; p1->elev_id = el_id; }
+        if (p2) { p2->state = PS_RIDE_ELEVATOR; p2->elev_id = el_id; }
+        g_game.anim_clock = 1.25f;
+        gfx_begin_frame(0.32f, 0.67f, 0.96f); ui_render(350, 250, 0); save_bmp_gl("ui_elev_laundry.bmp");
         g_game.open_win = WIN_STAFF;
         gfx_begin_frame(0.32f, 0.67f, 0.96f); ui_render(240, 240, 0); save_bmp_gl("ui_staff.bmp");
         g_game.open_win = WIN_COMMENTS;

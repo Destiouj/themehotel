@@ -1026,6 +1026,11 @@ static void change_reputation(float delta) {
     g_game.reputation = clampf(g_game.reputation + delta, 0.0f, 1000.0f);
 }
 
+static float elevator_cabin_center_x(const Building *el) {
+    /* Matches ui.c: cabin_ox=58 (w=62 -> center 89) for 10p, cabin_ox=79 (w=42 -> center 100) for 5p/staff */
+    return el->x + ((el->type == BT_ELEVATOR10) ? 89.0f : 100.0f);
+}
+
 static int move_person_toward(Person *p, float tx, int tf, float speed, float dt, PersonState done_state) {
     // Same floor -> walk straight there
     if (p->floor == tf) {
@@ -1055,7 +1060,7 @@ static int move_person_toward(Person *p, float tx, int tf, float speed, float dt
         }
         return 0;
     }
-    float ex = el->x + el->w * 0.5f;
+    float ex = elevator_cabin_center_x(el);
     float dx = ex - p->x;
     if (fabsf(dx) <= speed * dt + 4.0f) {
         p->x = ex;
@@ -1119,7 +1124,7 @@ static void update_elevators(float dt) {
                     if (!p->active || p->elev_id != el->id) continue;
                     if (p->state == PS_RIDE_ELEVATOR && p->target_floor == best_floor) {
                         p->floor = best_floor;
-                        p->x = el->x + el->w * 0.5f;
+                        p->x = elevator_cabin_center_x(el);
                         p->elev_id = -1;
                         el->passengers--;
                         if (el->passengers < 0) el->passengers = 0;
@@ -1138,6 +1143,14 @@ static void update_elevators(float dt) {
                 }
             } else {
                 el->cabin_floor += (diff > 0 ? 1.0f : -1.0f) * spd * dt;
+            }
+            /* Keep riding passengers' X synced to the visible cabin center */
+            float ecx = elevator_cabin_center_x(el);
+            for (int j = 0; j < MAX_PEOPLE; j++) {
+                Person *p = &g_game.people[j];
+                if (p->active && p->elev_id == el->id && p->state == PS_RIDE_ELEVATOR) {
+                    p->x = ecx;
+                }
             }
         }
     }
@@ -1636,7 +1649,8 @@ static void update_staff(Person *p, float dt) {
         } else if (p->state == PS_STAFF_WORK) {
             Building *b = game_get_building_by_id(p->target_building);
             if (!b) { p->state = PS_STAFF_IDLE; return; }
-            p->anim = SPR_ANIM_MANAGER;
+            /* Use consistent modular character rig (NOT glitchy 15-frame SPR_ANIM_MANAGER!) */
+            p->anim = SPR_ANIM_IDLE;
             p->timer += dt;
             if (p->timer >= 3.5f) {
                 b->broken = 0;

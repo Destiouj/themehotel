@@ -155,6 +155,16 @@ static void render_world(void) {
             gfx_draw_sprite_world(sid, anim_f, b->x, wy, g_game.cam_x, g_game.cam_y,
                                   g_game.zoom, 0, 1.0f, 1.0f, 1.0f, 1.0f);
 
+            // Exact 1:1 LaundryGraphic.as: 4 spinning washing machine drums (frozen when broken!)
+            if (b->type == BT_LAUNDRY) {
+                for (int k = 0; k < 4; k++) {
+                    enum SpriteId bsid = (k & 1) ? SPR_BARABAN_2 : SPR_BARABAN_1;
+                    int bf = b->broken ? 0 : (((int)(g_game.anim_clock * 14.0f) + b->id * 3 + k * 5) % 20);
+                    gfx_draw_sprite_world(bsid, bf, b->x + 88.0f + (float)k * 40.0f, wy - 35.0f,
+                                          g_game.cam_x, g_game.cam_y, g_game.zoom, 0, 1, 1, 1, 1);
+                }
+            }
+
             // Exact 1:1 RoomGraphic.as:81-85 progressive dirt_1..dirt_9 sprites!
             if (d->is_guest_room) {
                 float pen = (80.0f - b->cleanness) * 3.0f;
@@ -207,15 +217,37 @@ static void render_world(void) {
         }
     }
 
-    // Draw elevator cabins (aligned precisely inside the black shaft bay!)
+    // Draw elevator cabins (aligned precisely inside the black shaft bay!) + visible riding passengers!
     for (int i = 0; i < MAX_BUILDINGS; i++) {
         Building *el = &g_game.buildings[i];
         if (!el->active || !g_building_defs[el->type].is_elevator || !el->is_elev_master) continue;
         const BuildingDef *d = &g_building_defs[el->type];
         float wy = GROUND_Y - el->cabin_floor * FLOOR_H;
         float cabin_ox = (el->type == BT_ELEVATOR10) ? 58.0f : 79.0f;
+        float cabin_w  = (el->type == BT_ELEVATOR10) ? 62.0f : 42.0f;
         gfx_draw_sprite_world(d->sprite, 0, el->x + cabin_ox, wy, g_game.cam_x, g_game.cam_y,
                               g_game.zoom, 0, 1, 1, 1, 1);
+        /* Draw passengers riding inside the elevator cabin */
+        int rider_slot = 0;
+        for (int j = 0; j < MAX_PEOPLE; j++) {
+            Person *p = &g_game.people[j];
+            if (!p->active || p->state != PS_RIDE_ELEVATOR || p->elev_id != el->id) continue;
+            float inner = cabin_w - 20.0f;
+            int cap = d->elev_capacity > 1 ? d->elev_capacity : 1;
+            float off = (inner > 4.0f) ? (10.0f + inner * (float)(rider_slot % cap) / (float)cap) : cabin_w * 0.5f;
+            float rx = el->x + cabin_ox + off;
+            float ry = wy + PERSON_FLOOR_DY;
+            float sx = (rx - g_game.cam_x) * g_game.zoom + STAGE_W * 0.5f;
+            float sy = (ry - g_game.cam_y) * g_game.zoom + STAGE_H * 0.5f;
+            CharLook look = { p->hair, p->torso, p->head, p->leg, p->bag, p->has_bag };
+            gfx_draw_char_rig(2, 0, &look, sx, sy, g_game.zoom, !p->facing_right, 1.0f);
+            if (g_game.selected_person == p->id && g_game.open_win == WIN_NONE) {
+                float bw = 24.0f * g_game.zoom, bh = 42.0f * g_game.zoom;
+                gfx_fill_rect(sx - bw * 0.5f, sy - bh + 2.0f, bw, bh, 0.15f, 0.90f, 0.20f, 0.30f);
+                gfx_stroke_rect(sx - bw * 0.5f, sy - bh + 2.0f, bw, bh, 1.5f, 0.10f, 0.92f, 0.15f, 0.95f);
+            }
+            rider_slot++;
+        }
     }
 
     // Draw people (guests + staff) using 1:1 modular SWF character rig!
@@ -616,7 +648,7 @@ static void render_build_window(void) {
             snprintf(buf, sizeof(buf), "Keep expense: $%d", sd->keep_cost);
             gfx_draw_text(buf, 408.0f, 322.0f, 10.5f, "Arial", 1, 0xB80000FFu, 0, 0);
             gfx_draw_text("(per month)", 444.0f, 336.0f, 9.0f, "Arial", 0, 0x666666FFu, 1, 0);
-            gfx_draw_text(sd->desc, 406.0f, 355.0f, 10.5f, "Arial", 1, 0x112233FFu, 1, 0);
+            gfx_draw_text_wrapped(sd->desc, 282.0f, 350.0f, 246.0f, 9.5f, "Arial", 1, 0x112233FFu, 1);
         }
     }
     draw_btn_state(BTN_CLOSE_X, 533.0f, 109.0f, 1);

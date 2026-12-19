@@ -96,6 +96,8 @@ enum SpriteId {
     SPR_GUI_AUTOSAVE,
     SPR_BW_TEXTBACK,
     SPR_BW_FRAME,
+    SPR_BARABAN_1,
+    SPR_BARABAN_2,
     SPR_COUNT
 };
 
@@ -179,6 +181,8 @@ static const SpriteDef g_sprite_defs[SPR_COUNT] = {
     [SPR_GUI_AUTOSAVE] = { "../dcmp/sprites/DefineSprite_753", 753, 1, 112, 22, 0.00f, 0.00f },
     [SPR_BW_TEXTBACK] = { "../dcmp/sprites/DefineSprite_1131", 1131, 1, 263, 114, 0.00f, -3.00f },
     [SPR_BW_FRAME] = { "../dcmp/sprites/DefineSprite_1139", 1139, 1, 223, 62, -53.00f, -2.50f },
+    [SPR_BARABAN_1] = { "../dcmp/sprites/DefineSprite_318_Hotel.Objects.laundy_automate_baraban_with_cap_Hotel.Objects.laundy_automate_baraban_with_cap", 318, 20, 22, 22, 0.00f, 0.00f },
+    [SPR_BARABAN_2] = { "../dcmp/sprites/DefineSprite_321_Hotel.Objects.laundy_automate_baraban_with_cap_2_Hotel.Objects.laundy_automate_baraban_with_cap_2", 321, 20, 22, 22, 0.00f, 0.00f },
 };
 
 enum ButtonId {
