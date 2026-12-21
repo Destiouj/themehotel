@@ -64,6 +64,7 @@ int  win_vfs_find(const char *path, const unsigned char **out_data, unsigned int
 #else
 int  gfx_init(const char *pak_path);
 int  gfx_init_mem(const unsigned char *data, unsigned int size);
+void gfx_sw_set_target(unsigned int *buf, int stride_px);
 const unsigned int *gfx_sw_framebuffer(void);
 void gfx_sw_save_png_test(const char *path);
 #endif

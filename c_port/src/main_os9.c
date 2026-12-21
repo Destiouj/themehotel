@@ -28,6 +28,7 @@ enum {
 static int         g_running = 1;
 static WindowPtr   g_win = NULL;
 static GWorldPtr   g_gw = NULL;
+static int         g_gw_depth = 32; /* matches screen depth (16 or 32) for fast CopyBits */
 static int         g_sound_on = 1;
 static int         g_music_on = 0;
 
@@ -95,23 +96,10 @@ static int mac_key_down(const unsigned char km[16], unsigned short keycode) {
     return (km[keycode >> 3] & (1u << (keycode & 7))) != 0;
 }
 
-static void blit_framebuffer(void) {
+static void present_gworld(void) {
     if (!g_win || !g_gw) return;
     PixMapHandle pm = GetGWorldPixMap(g_gw);
     if (!pm) return;
-    if (!LockPixels(pm)) return;
-
-    unsigned char *base = (unsigned char *)GetPixBaseAddr(pm);
-    long row_bytes = (long)((*pm)->rowBytes & 0x3FFF);
-    const unsigned int *fb = gfx_sw_framebuffer();
-    if (base && fb) {
-        for (int y = 0; y < kWinH; y++) {
-            unsigned int *dst = (unsigned int *)(base + (long)y * row_bytes);
-            memcpy(dst, fb + y * kWinW, (size_t)kWinW * 4u);
-        }
-    }
-    UnlockPixels(pm);
-
     GrafPtr old_port;
     GetPort(&old_port);
     SetPort(g_win);
@@ -119,6 +107,43 @@ static void blit_framebuffer(void) {
     SetRect(&r, 0, 0, kWinW, kWinH);
     CopyBits((BitMap *)*pm, &g_win->portBits, &r, &r, srcCopy, NULL);
     SetPort(old_port);
+}
+
+static void render_and_blit_frame(void) {
+    if (!g_win || !g_gw) return;
+    PixMapHandle pm = GetGWorldPixMap(g_gw);
+    if (!pm) return;
+    if (!LockPixels(pm)) return;
+
+    unsigned char *base = (unsigned char *)GetPixBaseAddr(pm);
+    long row_bytes = (long)((*pm)->rowBytes & 0x3FFF);
+    if (g_gw_depth == 32 && base) {
+        /* Zero-copy: render straight into the locked 32-bit GWorld PixMap! */
+        gfx_sw_set_target((unsigned int *)base, (int)(row_bytes >> 2));
+        gfx_begin_frame(0.32f, 0.67f, 0.96f);
+        ui_render(g_mouse_sx, g_mouse_sy, g_mouse_down);
+        gfx_end_frame();
+        gfx_sw_set_target(NULL, 0);
+    } else {
+        /* 16-bit screen: render ARGB32 then convert to BE RGB555 so CopyBits is 16->16 raw DMA */
+        gfx_sw_set_target(NULL, 0);
+        gfx_begin_frame(0.32f, 0.67f, 0.96f);
+        ui_render(g_mouse_sx, g_mouse_sy, g_mouse_down);
+        gfx_end_frame();
+        const unsigned int *fb = gfx_sw_framebuffer();
+        if (base && fb) {
+            for (int y = 0; y < kWinH; y++) {
+                const unsigned int *src = fb + y * kWinW;
+                unsigned short *dst = (unsigned short *)(base + (long)y * row_bytes);
+                for (int x = 0; x < kWinW; x++) {
+                    unsigned int p = src[x];
+                    dst[x] = (unsigned short)(((p >> 9) & 0x7C00u) | ((p >> 6) & 0x03E0u) | ((p >> 3) & 0x001Fu));
+                }
+            }
+        }
+    }
+    UnlockPixels(pm);
+    present_gworld();
 }
 
 static void handle_menu(long menu_res) {
@@ -219,10 +244,21 @@ int main(void) {
 
     Rect bounds;
     SetRect(&bounds, 0, 0, kWinW, kWinH);
-    if (NewGWorld(&g_gw, 32, &bounds, NULL, NULL, 0) != noErr || !g_gw) {
-        show_error_alert("Failed to allocate 700x500 32-bit GWorld.");
-        gfx_shutdown();
-        return 1;
+    g_gw_depth = 32;
+    {
+        GDHandle main_gd = GetMainDevice();
+        if (main_gd && *main_gd && (*main_gd)->gdPMap && *(*main_gd)->gdPMap) {
+            short scr_depth = (*(*main_gd)->gdPMap)->pixelSize;
+            if (scr_depth == 16) g_gw_depth = 16;
+        }
+    }
+    if (NewGWorld(&g_gw, (short)g_gw_depth, &bounds, NULL, NULL, 0) != noErr || !g_gw) {
+        g_gw_depth = 32;
+        if (NewGWorld(&g_gw, 32, &bounds, NULL, NULL, 0) != noErr || !g_gw) {
+            show_error_alert("Failed to allocate 700x500 GWorld.");
+            gfx_shutdown();
+            return 1;
+        }
     }
 
     short scr_w = qd.screenBits.bounds.right - qd.screenBits.bounds.left;
@@ -246,7 +282,11 @@ int main(void) {
 
     while (g_running) {
         EventRecord ev;
-        while (WaitNextEvent(everyEvent, &ev, 0, NULL)) {
+        unsigned long elapsed = TickCount() - last_tick;
+        /* Cap to 30 fps (2 ticks @ 60Hz) and yield cooperatively to OS 9 when ahead */
+        unsigned long sleep_ticks = (elapsed < 2u) ? 1u : 0u;
+        while (WaitNextEvent(everyEvent, &ev, sleep_ticks, NULL)) {
+            sleep_ticks = 0u;
             switch (ev.what) {
             case mouseDown: {
                 WindowPtr hit_win;
@@ -289,7 +329,7 @@ int main(void) {
             case updateEvt:
                 if ((WindowPtr)ev.message == g_win) {
                     BeginUpdate(g_win);
-                    blit_framebuffer();
+                    present_gworld();
                     EndUpdate(g_win);
                 }
                 break;
@@ -299,9 +339,9 @@ int main(void) {
         }
 
         unsigned long now = TickCount();
+        if (now - last_tick < 2u) continue; /* hold 30 fps cap */
         float dt = (float)(now - last_tick) / 60.0f;
         last_tick = now;
-        if (dt <= 0.0f) dt = 1.0f / 60.0f;
         if (dt > 0.1f) dt = 0.1f;
 
         update_mouse_pos();
@@ -323,10 +363,7 @@ int main(void) {
         }
 
         game_update(dt);
-        gfx_begin_frame(0.32f, 0.67f, 0.96f);
-        ui_render(g_mouse_sx, g_mouse_sy, g_mouse_down);
-        gfx_end_frame();
-        blit_framebuffer();
+        render_and_blit_frame();
     }
 
     shutdown_sound();

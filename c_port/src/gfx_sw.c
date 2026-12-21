@@ -18,8 +18,9 @@
 #define PAK_KIND_FONT     5
 #define PAK_KIND_SFX      6
 
-#define MAX_TEX_CACHE_BYTES (24u * 1024u * 1024u)
+#define MAX_TEX_CACHE_BYTES (28u * 1024u * 1024u)
 #define MAX_TEX_SLOTS       512
+#define TEX_HASH_SIZE       1024
 #define MAX_FONT_SLOTS      36
 
 typedef struct PakEntry {
@@ -37,6 +38,8 @@ typedef struct SwTex {
     int valid;
     uint16_t kind, id, frame;
     int w, h;
+    int bx0, by0, bx1, by1; /* tight non-transparent bounding box */
+    int opaque;             /* 1 if all pixels in bbox have alpha == 255 */
     uint32_t *px; /* 0xAARRGGBB */
     uint32_t bytes;
     uint32_t last_used;
@@ -58,14 +61,17 @@ typedef struct SwFont {
     SwGlyph glyphs[95];
 } SwFont;
 
-static uint32_t g_fb[FB_W * FB_H];
-static FILE    *g_pak = NULL;
+static uint32_t  g_fb[FB_W * FB_H];
+static uint32_t *g_dst = g_fb;
+static int       g_stride = FB_W;
+static FILE     *g_pak = NULL;
 static const uint8_t *g_pak_mem = NULL;
 static uint32_t g_pak_mem_sz = 0;
 static PakEntry *g_idx = NULL;
 static uint32_t g_idx_count = 0;
 
 static SwTex    g_tex[MAX_TEX_SLOTS];
+static int16_t  g_tex_hash[TEX_HASH_SIZE]; /* slot index or -1 */
 static uint32_t g_tex_bytes = 0;
 static uint32_t g_frame_tick = 1;
 
@@ -89,16 +95,39 @@ static uint32_t pack_argb(uint8_t a, uint8_t r, uint8_t g, uint8_t b) {
     return ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 }
 
-static uint8_t clamp_u8(int v) {
-    if (v < 0) return 0;
-    if (v > 255) return 255;
-    return (uint8_t)v;
-}
-
 static uint8_t f_to_u8(float f) {
     if (f <= 0.0f) return 0;
     if (f >= 1.0f) return 255;
     return (uint8_t)(f * 255.0f + 0.5f);
+}
+
+static inline uint32_t blend_argb_fast(uint32_t dst, uint32_t sr, uint32_t sg, uint32_t sb, uint32_t sa) {
+    /* Zero-division SWAR blend: (R,B) in parallel + G, ~10x faster on PowerPC */
+    uint32_t a = sa + (sa >> 7); /* 0..256 */
+    uint32_t inv = 256u - a;
+    uint32_t srb = (sr << 16) | sb;
+    uint32_t drb = dst & 0x00FF00FFu;
+    uint32_t rb = ((srb * a + drb * inv) >> 8) & 0x00FF00FFu;
+    uint32_t dg = (dst >> 8) & 0xFFu;
+    uint32_t g  = (sg * a + dg * inv) & 0x0000FF00u;
+    return 0xFF000000u | rb | g;
+}
+
+static uint32_t tex_hash_key(uint16_t kind, uint16_t id, uint16_t frame) {
+    uint32_t h = ((uint32_t)kind << 20) ^ ((uint32_t)id << 8) ^ (uint32_t)frame;
+    h ^= h >> 13;
+    h *= 2654435761u;
+    return (h >> 22) & (TEX_HASH_SIZE - 1);
+}
+
+static void tex_hash_rebuild(void) {
+    for (int i = 0; i < TEX_HASH_SIZE; i++) g_tex_hash[i] = -1;
+    for (int i = 0; i < MAX_TEX_SLOTS; i++) {
+        if (!g_tex[i].valid) continue;
+        uint32_t h = tex_hash_key(g_tex[i].kind, g_tex[i].id, g_tex[i].frame);
+        while (g_tex_hash[h] >= 0) h = (h + 1u) & (TEX_HASH_SIZE - 1);
+        g_tex_hash[h] = (int16_t)i;
+    }
 }
 
 static int pak_read_at(uint32_t offset, void *dst, uint32_t sz) {
@@ -143,6 +172,7 @@ static void evict_one_tex(void) {
         if (g_tex_bytes >= g_tex[lru].bytes) g_tex_bytes -= g_tex[lru].bytes;
         else g_tex_bytes = 0;
         memset(&g_tex[lru], 0, sizeof(SwTex));
+        tex_hash_rebuild();
     }
 }
 
@@ -171,12 +201,14 @@ static int decode_argb_rle(const uint8_t *src, uint32_t src_sz, uint32_t *dst, u
 }
 
 static SwTex *load_tex(uint16_t kind, uint16_t id, uint16_t frame) {
-    for (int i = 0; i < MAX_TEX_SLOTS; i++) {
-        SwTex *t = &g_tex[i];
+    uint32_t h = tex_hash_key(kind, id, frame);
+    while (g_tex_hash[h] >= 0) {
+        SwTex *t = &g_tex[g_tex_hash[h]];
         if (t->valid && t->kind == kind && t->id == id && t->frame == frame) {
             t->last_used = g_frame_tick;
             return t;
         }
+        h = (h + 1u) & (TEX_HASH_SIZE - 1);
     }
     const PakEntry *e = pak_find(kind, id, frame);
     if (!e || e->enc != 1 || e->w == 0 || e->h == 0 || (!g_pak && !g_pak_mem)) return NULL;
@@ -235,6 +267,46 @@ static SwTex *load_tex(uint16_t kind, uint16_t id, uint16_t frame) {
     t->handle.w = t->w;
     t->handle.h = t->h;
     t->handle.loaded = 1;
+
+    /* Compute tight non-transparent bounding box + opacity flag once at load time */
+    int bx0 = t->w, by0 = t->h, bx1 = 0, by1 = 0;
+    int all_opaque = 1;
+    for (int y = 0; y < t->h; y++) {
+        const uint32_t *row = px + y * t->w;
+        for (int x = 0; x < t->w; x++) {
+            uint32_t a = row[x] >> 24;
+            if (a != 0u) {
+                if (x < bx0) bx0 = x;
+                if (x + 1 > bx1) bx1 = x + 1;
+                if (y < by0) by0 = y;
+                if (y + 1 > by1) by1 = y + 1;
+            }
+            if (a != 255u) all_opaque = 0;
+        }
+    }
+    if (bx0 >= bx1 || by0 >= by1) {
+        t->bx0 = 0; t->by0 = 0; t->bx1 = 0; t->by1 = 0;
+        t->opaque = 0;
+    } else {
+        t->bx0 = bx0; t->by0 = by0; t->bx1 = bx1; t->by1 = by1;
+        if (!all_opaque) {
+            /* Re-check if opaque strictly inside tight bbox */
+            int in_op = 1;
+            for (int y = by0; y < by1 && in_op; y++) {
+                const uint32_t *row = px + y * t->w;
+                for (int x = bx0; x < bx1; x++) {
+                    if ((row[x] >> 24) != 255u) { in_op = 0; break; }
+                }
+            }
+            all_opaque = in_op;
+        }
+        t->opaque = all_opaque;
+    }
+
+    uint32_t ins = tex_hash_key(kind, id, frame);
+    while (g_tex_hash[ins] >= 0) ins = (ins + 1u) & (TEX_HASH_SIZE - 1);
+    g_tex_hash[ins] = (int16_t)slot;
+
     g_tex_bytes += bytes;
     return t;
 }
@@ -323,6 +395,7 @@ static int gfx_parse_pak_index(void) {
         g_idx[i].h      = rd_be16(row + 18);
     }
     g_idx_count = count;
+    tex_hash_rebuild();
     load_all_fonts();
     memset(g_fb, 0, sizeof(g_fb));
     return 1;
@@ -382,18 +455,28 @@ void gfx_shutdown(void) {
     g_pak_mem = NULL; g_pak_mem_sz = 0;
 }
 
+void gfx_sw_set_target(unsigned int *buf, int stride_px) {
+    if (buf && stride_px >= FB_W) {
+        g_dst = (uint32_t *)buf;
+        g_stride = stride_px;
+    } else {
+        g_dst = g_fb;
+        g_stride = FB_W;
+    }
+}
+
 const unsigned int *gfx_sw_framebuffer(void) {
-    return (const unsigned int *)g_fb;
+    return (const unsigned int *)g_dst;
 }
 
 void gfx_resize(int win_w, int win_h) { (void)win_w; (void)win_h; }
 
 void gfx_begin_frame(float r, float g, float b) {
+    (void)r; (void)g; (void)b;
+    /* Every screen (sound prompt, main menu, world) paints the full 700x500 stage */
     g_frame_tick++;
     g_clip_sp = 0;
     g_cx0 = 0; g_cy0 = 0; g_cx1 = FB_W; g_cy1 = FB_H;
-    uint32_t col = pack_argb(255, f_to_u8(r), f_to_u8(g), f_to_u8(b));
-    for (int i = 0; i < FB_W * FB_H; i++) g_fb[i] = col;
 }
 
 void gfx_end_frame(void) {}
@@ -440,36 +523,19 @@ void gfx_pop_clip(void) {
     }
 }
 
-static void blend_px(int x, int y, uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa) {
+static inline void blend_px(int x, int y, uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa) {
     if (sa == 0 || x < g_cx0 || x >= g_cx1 || y < g_cy0 || y >= g_cy1) return;
-    uint32_t *dst = &g_fb[y * FB_W + x];
+    uint32_t *dst = &g_dst[y * g_stride + x];
     if (sa == 255) {
         *dst = pack_argb(255, sr, sg, sb);
         return;
     }
-    uint32_t d = *dst;
-    uint32_t dr = (d >> 16) & 0xFFu;
-    uint32_t dg = (d >> 8)  & 0xFFu;
-    uint32_t db =  d        & 0xFFu;
-    uint32_t inv = 255u - sa;
-    uint32_t rr = (sr * sa + dr * inv + 127u) / 255u;
-    uint32_t rg = (sg * sa + dg * inv + 127u) / 255u;
-    uint32_t rb = (sb * sa + db * inv + 127u) / 255u;
-    *dst = pack_argb(255, (uint8_t)rr, (uint8_t)rg, (uint8_t)rb);
+    *dst = blend_argb_fast(*dst, sr, sg, sb, sa);
 }
 
 static void blit_tex_scaled(const SwTex *t, float x, float y, float w, float h, int flip_x,
                             float mr, float mg, float mb, float ma) {
-    if (!t || !t->px || w <= 0.0f || h <= 0.0f || ma <= 0.0f) return;
-    int x0 = (int)floorf(x);
-    int y0 = (int)floorf(y);
-    int x1 = (int)ceilf(x + w);
-    int y1 = (int)ceilf(y + h);
-    if (x0 < g_cx0) x0 = g_cx0;
-    if (y0 < g_cy0) y0 = g_cy0;
-    if (x1 > g_cx1) x1 = g_cx1;
-    if (y1 > g_cy1) y1 = g_cy1;
-    if (x0 >= x1 || y0 >= y1) return;
+    if (!t || !t->px || t->bx1 <= t->bx0 || t->by1 <= t->by0 || w <= 0.0f || h <= 0.0f || ma <= 0.0f) return;
 
     int imr = (int)(mr * 256.0f + 0.5f);
     int img = (int)(mg * 256.0f + 0.5f);
@@ -477,48 +543,114 @@ static void blit_tex_scaled(const SwTex *t, float x, float y, float w, float h, 
     int ima = (int)(ma * 256.0f + 0.5f);
     int tint = (imr != 256 || img != 256 || imb != 256 || ima != 256);
 
+    /* Fast path: 1:1 unscaled, unflipped, untinted (HUD, UI, menus, 100% zoom world!) */
+    if (!flip_x && !tint && fabsf(w - (float)t->w) < 0.5f && fabsf(h - (float)t->h) < 0.5f) {
+        int ix = (int)floorf(x + 0.5f);
+        int iy = (int)floorf(y + 0.5f);
+        int x0 = ix + t->bx0;
+        int y0 = iy + t->by0;
+        int x1 = ix + t->bx1;
+        int y1 = iy + t->by1;
+        if (x0 < g_cx0) x0 = g_cx0;
+        if (y0 < g_cy0) y0 = g_cy0;
+        if (x1 > g_cx1) x1 = g_cx1;
+        if (y1 > g_cy1) y1 = g_cy1;
+        if (x0 >= x1 || y0 >= y1) return;
+
+        int sx0 = x0 - ix;
+        int cnt = x1 - x0;
+        if (t->opaque) {
+            size_t row_bytes = (size_t)cnt * 4u;
+            for (int py = y0; py < y1; py++) {
+                memcpy(g_dst + py * g_stride + x0, t->px + (py - iy) * t->w + sx0, row_bytes);
+            }
+        } else {
+            for (int py = y0; py < y1; py++) {
+                const uint32_t *sp = t->px + (py - iy) * t->w + sx0;
+                uint32_t *dp = g_dst + py * g_stride + x0;
+                for (int k = 0; k < cnt; k++) {
+                    uint32_t px = sp[k];
+                    uint32_t sa = px >> 24;
+                    if (sa == 255u) {
+                        dp[k] = px;
+                    } else if (sa != 0u) {
+                        dp[k] = blend_argb_fast(dp[k], (px >> 16) & 0xFFu, (px >> 8) & 0xFFu, px & 0xFFu, sa);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    /* General scaled / flipped / tinted path clipped to tight non-transparent bbox */
+    float scx = w / (float)t->w;
+    float scy = h / (float)t->h;
+    float bx0_f = flip_x ? (x + (float)(t->w - t->bx1) * scx) : (x + (float)t->bx0 * scx);
+    float bx1_f = flip_x ? (x + (float)(t->w - t->bx0) * scx) : (x + (float)t->bx1 * scx);
+    float by0_f = y + (float)t->by0 * scy;
+    float by1_f = y + (float)t->by1 * scy;
+
+    int x0 = (int)floorf(bx0_f);
+    int y0 = (int)floorf(by0_f);
+    int x1 = (int)ceilf(bx1_f);
+    int y1 = (int)ceilf(by1_f);
+    if (x0 < g_cx0) x0 = g_cx0;
+    if (y0 < g_cy0) y0 = g_cy0;
+    if (x1 > g_cx1) x1 = g_cx1;
+    if (y1 > g_cy1) y1 = g_cy1;
+    if (x0 >= x1 || y0 >= y1) return;
+
     float sx_step = (float)t->w / w;
     float sy_step = (float)t->h / h;
     int fp_dx = (int)(sx_step * 65536.0f);
     if (flip_x) fp_dx = -fp_dx;
+    int max_sx = t->w - 1;
 
-    for (int py = y0; py < y1; py++) {
-        int sy = (int)(((float)py + 0.5f - y) * sy_step);
-        if (sy < 0) sy = 0;
-        if (sy >= t->h) sy = t->h - 1;
-        const uint32_t *srow = t->px + sy * t->w;
-        float u0 = ((float)x0 + 0.5f - x) * sx_step;
-        if (flip_x) u0 = (float)t->w - u0;
-        int fp_x = (int)(u0 * 65536.0f);
-        uint32_t *drow = g_fb + py * FB_W;
+    float u0 = ((float)x0 + 0.5f - x) * sx_step;
+    if (flip_x) u0 = (float)t->w - u0;
+    int fp_x0 = (int)(u0 * 65536.0f);
 
-        for (int px = x0; px < x1; px++) {
-            int sx = fp_x >> 16;
-            fp_x += fp_dx;
-            if (sx < 0) sx = 0;
-            else if (sx >= t->w) sx = t->w - 1;
-            uint32_t sp = srow[sx];
-            uint32_t sa = (sp >> 24) & 0xFFu;
-            if (sa == 0) continue;
-            uint32_t sr = (sp >> 16) & 0xFFu;
-            uint32_t sg = (sp >> 8)  & 0xFFu;
-            uint32_t sb =  sp        & 0xFFu;
-            if (tint) {
-                sr = (sr * (uint32_t)imr) >> 8;
-                sg = (sg * (uint32_t)img) >> 8;
-                sb = (sb * (uint32_t)imb) >> 8;
-                sa = (sa * (uint32_t)ima) >> 8;
-                if (sa == 0) continue;
+    if (!tint) {
+        for (int py = y0; py < y1; py++) {
+            int sy = (int)(((float)py + 0.5f - y) * sy_step);
+            if (sy < 0) sy = 0;
+            else if (sy >= t->h) sy = t->h - 1;
+            const uint32_t *srow = t->px + sy * t->w;
+            uint32_t *drow = g_dst + py * g_stride;
+            int fp_x = fp_x0;
+            for (int px = x0; px < x1; px++) {
+                int sx = fp_x >> 16;
+                fp_x += fp_dx;
+                if ((unsigned int)sx > (unsigned int)max_sx) sx = (sx < 0) ? 0 : max_sx;
+                uint32_t sp = srow[sx];
+                uint32_t sa = sp >> 24;
+                if (sa == 255u) {
+                    drow[px] = sp;
+                } else if (sa != 0u) {
+                    drow[px] = blend_argb_fast(drow[px], (sp >> 16) & 0xFFu, (sp >> 8) & 0xFFu, sp & 0xFFu, sa);
+                }
             }
-            if (sa == 255) {
-                drow[px] = pack_argb(255, (uint8_t)sr, (uint8_t)sg, (uint8_t)sb);
-            } else {
-                uint32_t d = drow[px];
-                uint32_t inv = 255u - sa;
-                uint32_t rr = (sr * sa + ((d >> 16) & 0xFFu) * inv + 127u) / 255u;
-                uint32_t rg = (sg * sa + ((d >> 8)  & 0xFFu) * inv + 127u) / 255u;
-                uint32_t rb = (sb * sa + ( d        & 0xFFu) * inv + 127u) / 255u;
-                drow[px] = pack_argb(255, (uint8_t)rr, (uint8_t)rg, (uint8_t)rb);
+        }
+    } else {
+        for (int py = y0; py < y1; py++) {
+            int sy = (int)(((float)py + 0.5f - y) * sy_step);
+            if (sy < 0) sy = 0;
+            else if (sy >= t->h) sy = t->h - 1;
+            const uint32_t *srow = t->px + sy * t->w;
+            uint32_t *drow = g_dst + py * g_stride;
+            int fp_x = fp_x0;
+            for (int px = x0; px < x1; px++) {
+                int sx = fp_x >> 16;
+                fp_x += fp_dx;
+                if ((unsigned int)sx > (unsigned int)max_sx) sx = (sx < 0) ? 0 : max_sx;
+                uint32_t sp = srow[sx];
+                uint32_t sa = ((sp >> 24) * (uint32_t)ima) >> 8;
+                if (sa == 0u) continue;
+                uint32_t sr = (((sp >> 16) & 0xFFu) * (uint32_t)imr) >> 8;
+                uint32_t sg = (((sp >> 8)  & 0xFFu) * (uint32_t)img) >> 8;
+                uint32_t sb = (( sp        & 0xFFu) * (uint32_t)imb) >> 8;
+                if (sa >= 255u) drow[px] = pack_argb(255, (uint8_t)sr, (uint8_t)sg, (uint8_t)sb);
+                else drow[px] = blend_argb_fast(drow[px], sr, sg, sb, sa);
             }
         }
     }
@@ -611,9 +743,20 @@ void gfx_fill_rect(float x, float y, float w, float h, float r, float g, float b
     if (y0 < g_cy0) y0 = g_cy0;
     if (x1 > g_cx1) x1 = g_cx1;
     if (y1 > g_cy1) y1 = g_cy1;
+    if (x0 >= x1 || y0 >= y1) return;
     uint8_t sr = f_to_u8(r), sg = f_to_u8(g), sb = f_to_u8(b), sa = f_to_u8(a);
-    for (int py = y0; py < y1; py++) {
-        for (int px = x0; px < x1; px++) blend_px(px, py, sr, sg, sb, sa);
+    if (sa == 0) return;
+    if (sa == 255) {
+        uint32_t col = pack_argb(255, sr, sg, sb);
+        for (int py = y0; py < y1; py++) {
+            uint32_t *drow = g_dst + py * g_stride;
+            for (int px = x0; px < x1; px++) drow[px] = col;
+        }
+    } else {
+        for (int py = y0; py < y1; py++) {
+            uint32_t *drow = g_dst + py * g_stride;
+            for (int px = x0; px < x1; px++) drow[px] = blend_argb_fast(drow[px], sr, sg, sb, sa);
+        }
     }
 }
 
@@ -627,15 +770,23 @@ void gfx_fill_gradient_v(float x, float y, float w, float h,
     if (y0 < g_cy0) y0 = g_cy0;
     if (x1 > g_cx1) x1 = g_cx1;
     if (y1 > g_cy1) y1 = g_cy1;
+    if (x0 >= x1 || y0 >= y1) return;
+    float inv_h = 1.0f / h;
     for (int py = y0; py < y1; py++) {
-        float t = ((float)py - y) / h;
+        float t = ((float)py - y) * inv_h;
         if (t < 0.0f) t = 0.0f;
         if (t > 1.0f) t = 1.0f;
         uint8_t sr = f_to_u8(r0 + (r1 - r0) * t);
         uint8_t sg = f_to_u8(g0 + (g1 - g0) * t);
         uint8_t sb = f_to_u8(b0 + (b1 - b0) * t);
         uint8_t sa = f_to_u8(a0 + (a1 - a0) * t);
-        for (int px = x0; px < x1; px++) blend_px(px, py, sr, sg, sb, sa);
+        uint32_t *drow = g_dst + py * g_stride;
+        if (sa == 255) {
+            uint32_t col = pack_argb(255, sr, sg, sb);
+            for (int px = x0; px < x1; px++) drow[px] = col;
+        } else if (sa > 0) {
+            for (int px = x0; px < x1; px++) drow[px] = blend_argb_fast(drow[px], sr, sg, sb, sa);
+        }
     }
 }
 
@@ -649,15 +800,25 @@ void gfx_fill_gradient_h(float x, float y, float w, float h,
     if (y0 < g_cy0) y0 = g_cy0;
     if (x1 > g_cx1) x1 = g_cx1;
     if (y1 > g_cy1) y1 = g_cy1;
+    if (x0 >= x1 || y0 >= y1) return;
+    float inv_w = 1.0f / w;
     for (int px = x0; px < x1; px++) {
-        float t = ((float)px - x) / w;
+        float t = ((float)px - x) * inv_w;
         if (t < 0.0f) t = 0.0f;
         if (t > 1.0f) t = 1.0f;
         uint8_t sr = f_to_u8(r0 + (r1 - r0) * t);
         uint8_t sg = f_to_u8(g0 + (g1 - g0) * t);
         uint8_t sb = f_to_u8(b0 + (b1 - b0) * t);
         uint8_t sa = f_to_u8(a0 + (a1 - a0) * t);
-        for (int py = y0; py < y1; py++) blend_px(px, py, sr, sg, sb, sa);
+        if (sa == 255) {
+            uint32_t col = pack_argb(255, sr, sg, sb);
+            for (int py = y0; py < y1; py++) g_dst[py * g_stride + px] = col;
+        } else if (sa > 0) {
+            for (int py = y0; py < y1; py++) {
+                uint32_t *d = &g_dst[py * g_stride + px];
+                *d = blend_argb_fast(*d, sr, sg, sb, sa);
+            }
+        }
     }
 }
 
@@ -776,7 +937,7 @@ static void draw_str_run(const SwFont *f, const char *s, int len, int x, int y,
                     for (int px = 0; px < gl->w; px++) {
                         uint8_t a = gl->alpha[py * gl->w + px];
                         if (a < 80) continue;
-                        uint8_t eff = (uint8_t)(((uint32_t)a * (uint32_t)oa) / 255u);
+                        uint8_t eff = (uint8_t)(((uint32_t)a * (uint32_t)oa + 128u) >> 8);
                         blend_px(gx + px - 1, gy + py, or_, og, ob, eff);
                         blend_px(gx + px + 1, gy + py, or_, og, ob, eff);
                         blend_px(gx + px, gy + py - 1, or_, og, ob, eff);
@@ -800,7 +961,7 @@ static void draw_str_run(const SwFont *f, const char *s, int len, int x, int y,
                     uint8_t a = gl->alpha[py * gl->w + px];
                     if (a == 0) continue;
                     blend_px(gx + px, gy + py, fr, fg, fb,
-                             (uint8_t)(((uint32_t)a * (uint32_t)fa) / 255u));
+                             (uint8_t)(((uint32_t)a * (uint32_t)fa + 128u) >> 8));
                 }
             }
         }
@@ -894,21 +1055,58 @@ static void blit_tex_affine(const SwTex *t, float a, float b, float c, float d, 
     int img = (int)(mg * 256.0f + 0.5f);
     int imb = (int)(mb * 256.0f + 0.5f);
     int ima = (int)(ma * 256.0f + 0.5f);
+    int tint = (imr != 256 || img != 256 || imb != 256 || ima != 256);
 
-    for (int py = y0; py < y1; py++) {
-        float dy = (float)py + 0.5f - ty;
-        for (int px = x0; px < x1; px++) {
-            float dx = (float)px + 0.5f - tx;
-            int sx = (int)(ia * dx + ib * dy - u_off);
-            int sy = (int)(ic * dx + id * dy - v_off);
-            if (sx < 0 || sx >= t->w || sy < 0 || sy >= t->h) continue;
-            uint32_t sp = t->px[sy * t->w + sx];
-            uint32_t sa = ((sp >> 24) & 0xFFu) * (uint32_t)ima >> 8;
-            if (sa == 0) continue;
-            uint8_t sr = clamp_u8(((int)((sp >> 16) & 0xFFu) * imr) >> 8);
-            uint8_t sg = clamp_u8(((int)((sp >> 8)  & 0xFFu) * img) >> 8);
-            uint8_t sb = clamp_u8(((int)( sp        & 0xFFu) * imb) >> 8);
-            blend_px(px, py, sr, sg, sb, (uint8_t)sa);
+    /* Pure 16.16 integer fixed-point stepping (zero inner-loop floats / PPC LHS stalls!) */
+    int du_dx = (int)(ia * 65536.0f);
+    int dv_dx = (int)(ic * 65536.0f);
+    int du_dy = (int)(ib * 65536.0f);
+    int dv_dy = (int)(id * 65536.0f);
+    float dx0 = (float)x0 + 0.5f - tx;
+    float dy0 = (float)y0 + 0.5f - ty;
+    int u_row = (int)((ia * dx0 + ib * dy0 - u_off) * 65536.0f);
+    int v_row = (int)((ic * dx0 + id * dy0 - v_off) * 65536.0f);
+    unsigned int uw = (unsigned int)t->w;
+    unsigned int uh = (unsigned int)t->h;
+
+    if (!tint) {
+        for (int py = y0; py < y1; py++) {
+            int u = u_row, v = v_row;
+            u_row += du_dy; v_row += dv_dy;
+            uint32_t *drow = g_dst + py * g_stride;
+            for (int px = x0; px < x1; px++) {
+                int sx = u >> 16;
+                int sy = v >> 16;
+                u += du_dx; v += dv_dx;
+                if ((unsigned int)sx >= uw || (unsigned int)sy >= uh) continue;
+                uint32_t sp = t->px[sy * t->w + sx];
+                uint32_t sa = sp >> 24;
+                if (sa == 255u) {
+                    drow[px] = sp;
+                } else if (sa != 0u) {
+                    drow[px] = blend_argb_fast(drow[px], (sp >> 16) & 0xFFu, (sp >> 8) & 0xFFu, sp & 0xFFu, sa);
+                }
+            }
+        }
+    } else {
+        for (int py = y0; py < y1; py++) {
+            int u = u_row, v = v_row;
+            u_row += du_dy; v_row += dv_dy;
+            uint32_t *drow = g_dst + py * g_stride;
+            for (int px = x0; px < x1; px++) {
+                int sx = u >> 16;
+                int sy = v >> 16;
+                u += du_dx; v += dv_dx;
+                if ((unsigned int)sx >= uw || (unsigned int)sy >= uh) continue;
+                uint32_t sp = t->px[sy * t->w + sx];
+                uint32_t sa = ((sp >> 24) * (uint32_t)ima) >> 8;
+                if (sa == 0u) continue;
+                uint32_t sr = (((sp >> 16) & 0xFFu) * (uint32_t)imr) >> 8;
+                uint32_t sg = (((sp >> 8)  & 0xFFu) * (uint32_t)img) >> 8;
+                uint32_t sb = (( sp        & 0xFFu) * (uint32_t)imb) >> 8;
+                if (sa >= 255u) drow[px] = pack_argb(255, (uint8_t)sr, (uint8_t)sg, (uint8_t)sb);
+                else drow[px] = blend_argb_fast(drow[px], sr, sg, sb, sa);
+            }
         }
     }
 }
